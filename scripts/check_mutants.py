@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Portable standalone Lean 4.37.1 (`M01`..`M24` pure `def`-only) + in-repository
-Safe-Rust (`M25`..`M28` against `reference/tritguard_ref`) mutation runner.
+Portable standalone Lean 4.37.1 (`M01`..`M25` pure `def`-only) + in-repository
+Safe-Rust (`M26`..`M32` against `reference/tritguard_ref`) mutation runner.
 
 Mechanically enforces `assert_target_inside_def_block` so zero Lean mutants ever
 touch a `theorem` or `lemma` statement. Pass `--lean-only` if `cargo` is unavailable.
@@ -126,63 +126,70 @@ LEAN_MUTANTS = [
         "Reviewer-B X2 defect: disables `.PivotStrategy` on `maxStall <= stallStreak` in `def decideStop`"
     ],
     [
-        "M16_ECC_PALEY_MATRIX_SIGN_DEFECT",
+        "M16_CHRONO_PIVOT_OMIT_STALL_RESET",
+        "ChronoShieldProofs.lean",
+        "        Sum.inr { st with remainingFuel       := st.remainingFuel - 1,\n                          stallStreak         := 0,",
+        "        Sum.inr { st with remainingFuel       := st.remainingFuel - 1,\n                          stallStreak         := st.stallStreak + 1,",
+        "Reviewer-B Round-2 defect: fails to reset `stallStreak := 0` after `.PivotStrategy` in `def stepAgentLoop`"
+    ],
+    [
+        "M17_ECC_PALEY_MATRIX_SIGN_DEFECT",
         "TernaryEccProofs.lean",
         "centerMod3 (m0       + m2 - m3 - m4 + m5),",
         "centerMod3 (m0       + m2 + m3 - m4 + m5),",
         "Flips one sign in bordered Paley matrix `def paleyMul`, breaking A^2 = -I_6 and d_min = 6"
     ],
     [
-        "M17_ECC_QUARANTINE_LEAKS_NONZERO",
+        "M18_ECC_QUARANTINE_LEAKS_NONZERO",
         "TernaryEccProofs.lean",
         "| .quarantine => 0",
         "| .quarantine => 1",
         "Leaks +1 instead of neutral 0 on quarantined 3-trit burst in `def safeAccumulatorContribution`"
     ],
     [
-        "M18_JACOBIAN_PDERIVZ_SIGN_DEFECT",
+        "M19_JACOBIAN_PDERIVZ_SIGN_DEFECT",
         "JacobianProofs.lean",
         "def pderivZ : Poly3 → Poly3\n  | .const _ => .const 0\n  | .varX    => .const 0\n  | .varY    => .const 0\n  | .varZ    => .const 1",
         "def pderivZ : Poly3 → Poly3\n  | .const _ => .const 0\n  | .varX    => .const 0\n  | .varY    => .const 0\n  | .varZ    => .const (-1)",
         "Flips `d(z)/dz` sign in mechanical differentiator `def pderivZ`, breaking `det(J_F) = -2`"
     ],
     [
-        "M19_JACOBIAN_BRANCH_TAG_COLLISION",
+        "M20_JACOBIAN_BRANCH_TAG_COLLISION",
         "JacobianProofs.lean",
         "| -1 => some rootC_scaled",
         "| -1 => some rootB_scaled",
         "Collides `-1` ternary branch tag with `rootB` in `def recoverCollisionBranch`"
     ],
     [
-        "M20_TRITSTREAM_MISALIGNED_ODIRECT_4095",
+        "M21_TRITSTREAM_MISALIGNED_ODIRECT_4095",
         "TritstreamProofs.lean",
         "if rem = 0 then 0 else 4096 - rem",
         "if rem = 0 then 0 else 4095 - rem",
         "Corrupts 4096-byte page alignment arithmetic by 1 byte in `def safePageAlignOffset`"
     ],
     [
-        "M21_TRITSTREAM_NAN_LEAKS_ONE",
+        "M22_TRITSTREAM_NAN_LEAKS_ONE",
         "TritstreamProofs.lean",
         "| .nonFinite   => 0",
         "| .nonFinite   => 1",
         "Maps NaN/Inf cell to +1 instead of neutral 0 quarantine in `def quantizeCellSafe`"
     ],
     [
-        "M22_VAILPULSE_MERSENNE_GAP_COLLISION",
+        "M23_VAILPULSE_MERSENNE_GAP_COLLISION",
         "VailpulseProofs.lean",
         "def interFrameZeroGap  : Nat := 2 ^ 3 - 1 -- 7",
         "def interFrameZeroGap  : Nat := 2 ^ 2 - 1 -- 3",
         "Collapses `def interFrameZeroGap` from 7 to 3, colliding with inter-symbol zero gap"
     ],
     [
-        "M23_VAILPULSE_THERMOMETER_DIGIT6_DEFECT",
+        "M24_VAILPULSE_THERMOMETER_DIGIT6_DEFECT",
         "VailpulseProofs.lean",
         "| 6 => if k < 1 then .neg else .pos",
         "| 6 => if k < 2 then .neg else .pos",
         "Perturbs digit-6 threshold in `def morseDigit5`, breaking `(d+5) mod 10` antipodal symmetry"
     ],
     [
-        "M24_VAILPULSE_UNBOUNDED_GOD_DEPTH_21",
+        "M25_VAILPULSE_UNBOUNDED_GOD_DEPTH_21",
         "VailpulseProofs.lean",
         "def maxGodDepth : Nat := 20",
         "def maxGodDepth : Nat := 21",
@@ -192,28 +199,46 @@ LEAN_MUTANTS = [
 
 RUST_MUTANTS = [
     [
-        "M25_RUST_FO_CCA2_BYPASS_CT_EQ",
+        "M26_RUST_FO_CCA2_BYPASS_CT_EQ",
         "let valid = ct_eq(&ct_bytes, &ct_expected.to_bytes());",
         "let valid = true;",
         "Bypasses Fujisaki-Okamoto CCA2 ciphertext re-encryption check in `ternary_kem_decaps`"
     ],
     [
-        "M26_RUST_ALLOW_COMMITMENT_KEY_REUSE",
+        "M27_RUST_ALLOW_COMMITMENT_KEY_REUSE",
         "if ct_eq(&next_commitment, &self.active_commitment) {\n            return Err(\"KEY_REUSE_FORBIDDEN\");\n        }",
         "if false {\n            return Err(\"KEY_REUSE_FORBIDDEN\");\n        }",
         "Disables single-use reveal-and-rotate key-reuse rejection in `HashCommittedIdentityAnchor`"
     ],
     [
-        "M27_RUST_DISABLE_DROP_ZEROIZATION",
+        "M28_RUST_DISABLE_DROP_ZEROIZATION",
         "buf.fill(zero);",
         "let _ = zero;",
         "Removes memory wipe inside `zeroize_slice_bar`"
     ],
     [
-        "M28_RUST_BYPASS_PTQ_REMAINDER_GUARD",
-        "if idx >= guard_top_k {",
-        "if true {",
-        "Disables top-k PTQ boundary remainder mitigation in `audit_ptq_boundary_block`"
+        "M29_RUST_BYPASS_PTQ_REMAINDER_GUARD",
+        "let dither_enabled = dither_seed != 0;",
+        "let dither_enabled = false;",
+        "Disables keyed unbiased PTQ boundary dithering in `audit_ptq_boundary_block`"
+    ],
+    [
+        "M30_RUST_PTQ_BAND_3S8_TO_S4",
+        "let boundary_band = (step_s * 3) / 8;",
+        "let boundary_band = step_s / 4;",
+        "Reviewer-B Round-2 defect: widens PTQ boundary band from `3S/8` to `S/4`, falsely perturbing innocent mid-band weights"
+    ],
+    [
+        "M31_RUST_SECDED_ALLOW_SYN_GT_71",
+        "} else if overall_odd && syn <= 71 {",
+        "} else if overall_odd {",
+        "Reviewer-B Round-2 defect: misreports out-of-range odd-parity 3-bit syndrome `syn > 71` as `CorrectedSingleBit`"
+    ],
+    [
+        "M32_RUST_LEAK_SECRET_KEY_DEBUG",
+        ".field(\"z_reject\", &\"[REDACTED]\")",
+        ".field(\"z_reject\", &self.z_reject)",
+        "Reviewer-B Round-2 defect: leaks `z_reject` secret bytes through `Debug` formatting of `TernaryKemSecretKey`"
     ]
 ]
 
@@ -260,8 +285,8 @@ def main() -> None:
         if not lean_only:
             if not cargo_bin or not (RUST_REF_DIR / "Cargo.toml").is_file():
                 raise SystemExit(
-                    "`cargo` not found on PATH for M25..M28 Safe-Rust verifier mutations. "
-                    "Install Rust 1.80+ or pass `--lean-only` to run only M01..M24 Lean 4 def mutants."
+                    "`cargo` not found on PATH for M26..M32 Safe-Rust verifier mutations. "
+                    "Install Rust 1.80+ or pass `--lean-only` to run only M01..M25 Lean 4 def mutants."
                 )
             rust_sbx = tmp_path / "tritguard_ref_sbx"
             (rust_sbx / "src").mkdir(parents=True, exist_ok=True)

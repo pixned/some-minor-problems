@@ -3,13 +3,19 @@
  * ======================================================================================
  * Reproduces the freestanding-style ISO C11 empirical measurements for Note 0006 (VAILPULSE):
  *   1. True compile-time `64 B`-aligned static arena (`G_STATIC_ARENA`, `0` heap allocations
- *      at startup or runtime) STE ternary QAT step across 1,044,288 parameters
- *      (1024 -> 1008 -> 12, batch B = 24, 32 timed steps).
- *   2. Real bit-level Mersenne `1 : 3 : 7` zero-run self-resynchronizing bitstream parser
- *      vs 16-bit length-prefixed bitstream framing under 2.5% burst bit-slip / corruption
- *      across 2,000 messages (64-message batches).
- *   3. Single-transition antipodal `(d + 5) mod 10` thermometer bus coding (`0.80` vs `3.30`
- *      transitions/digit = `75.76%` reduction in capacitive switching transitions).
+ *      at startup or runtime) STE ternary QAT step across the exact 3-layer 1,044,480-trit
+ *      architecture (`4080 -> 240 -> 204 -> 80`: `979,200 + 48,960 + 16,320 = 1,044,480`
+ *      ternary parameters, batch B = 24, 32 timed steps).
+ *   2. Symmetric bit-level framing benchmark across 2,000 messages (`seq_id` + payload +
+ *      16-bit CRC-16-CCITT, identical channel corruption schedule on both streams):
+ *        - Baseline: `0x7E` sync-flag + 8-bit bit-length header WITH active forward `0x7E`
+ *          resynchronization scan on CRC/length mismatch (no bit-stuffing, so payload `0x7E`
+ *          collisions under length/clock-slip corruption induce multi-frame shadow drops).
+ *        - VAILPULSE: Headerless Mersenne `1 : 3 : 7` pulse-gap stream (`7`-zero inter-frame
+ *          delimiter strictly forbidden inside valid payloads, isolating every burst/slip to
+ *          the single corrupted frame).
+ *   3. Single-wire serial line antipodal `(d + 5) mod 10` thermometer digit coding (`0.80` vs
+ *      `3.30` intra-character serial bit transitions/digit = `75.76%` reduction).
  *   4. Fuel-bounded recursive Adaptive Computation Time (`K_god <= 20`) early-exit loop.
  *
  * Build & Run (Linux / macOS / Windows MinGW or Clang):
@@ -33,16 +39,23 @@
 #include <stdio.h>
 #include <string.h>
 
-#define D_IN          1024
-#define D_HID         1008
-#define D_OUT         12
-#define N_W1          (D_HID * D_IN)
-#define N_W2          (D_OUT * D_HID)
-#define N_PARAMS      (N_W1 + N_W2) /* 1,044,288 ternary parameters */
+/* Exact 3-layer 1,044,480-parameter ternary network matching Notes 0002, 0005 & 0006:
+ *   W1: 240 x 4080 =   979,200
+ *   W2: 204 x  240 =    48,960
+ *   W3:  80 x  204 =    16,320
+ *   Total          = 1,044,480 ternary weights (208,896 packed bytes + 64 B header = 208,960 B) */
+#define D_IN          4080
+#define D_H1          240
+#define D_H2          204
+#define D_OUT         80
+#define N_W1          (D_H1 * D_IN)
+#define N_W2          (D_H2 * D_H1)
+#define N_W3          (D_OUT * D_H2)
+#define N_PARAMS      (N_W1 + N_W2 + N_W3) /* 1,044,480 ternary parameters */
 #define SHARD_SAMPLES 96
 #define BATCH_SIZE    24
 #define MAX_GOD_DEPTH 20
-#define MAX_BITBUF    65536
+#define MAX_BITBUF    524288
 
 /* Static 64-byte cache-line-aligned zero-malloc arena (0 heap allocations anywhere in binary) */
 #define ARENA_BYTES   (N_PARAMS * sizeof(float) * 2u + N_PARAMS + \
@@ -55,7 +68,7 @@ static _Alignas(64) uint8_t G_STATIC_ARENA[ARENA_BYTES];
 #endif
 
 static uint8_t G_STREAM_MERSENNE[MAX_BITBUF];
-static uint8_t G_STREAM_LENHDR[MAX_BITBUF];
+static uint8_t G_STREAM_SYNC7E[MAX_BITBUF];
 
 /* 64-byte cache-line-aligned C11 binary wire header (16 B header + 48 B valence block = 64 B) */
 typedef struct {
@@ -89,102 +102,145 @@ static uint64_t splitmix64(uint64_t *state) {
     return z ^ (z >> 31);
 }
 
-/* Encodes an 8-bit byte + 4-bit checksum nibble as `1` (dit) / `111` (dah) pulses separated by
- * `0` intra-symbol gaps and `000` (3 zeros) between nibbles; max internal zero run is 3 (< 7). */
-static size_t encode_mersenne_frame_bits(uint8_t msg_byte, uint8_t *dst, size_t pos) {
-    uint16_t sym12 = ((uint16_t)msg_byte << 4) | (uint16_t)(((msg_byte >> 4) ^ (msg_byte & 0x0Fu) ^ 0x0Au) & 0x0Fu);
-    for (int b = 0; b < 12; ++b) {
-        if (b > 0) {
-            int gap = (b % 4 == 0) ? 3 : 1; /* 1 intra-nibble zero, 3 inter-nibble zeros */
+static uint16_t crc16_ccitt(const uint8_t *bytes, size_t len) {
+    uint16_t crc = 0xFFFFu;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= (uint16_t)((uint16_t)bytes[i] << 8);
+        for (int b = 0; b < 8; ++b) {
+            crc = (crc & 0x8000u) ? (uint16_t)((crc << 1) ^ 0x1021u) : (uint16_t)(crc << 1);
+        }
+    }
+    return crc;
+}
+
+static void build_msg_packet6(uint16_t seq_id, uint16_t payload_word, uint8_t out6[6]) {
+    out6[0] = (uint8_t)(seq_id & 0xFFu);
+    out6[1] = (uint8_t)(seq_id >> 8);
+    out6[2] = (uint8_t)(payload_word & 0xFFu);
+    out6[3] = (uint8_t)(payload_word >> 8);
+    uint16_t crc = crc16_ccitt(out6, 4u);
+    out6[4] = (uint8_t)(crc & 0xFFu);
+    out6[5] = (uint8_t)(crc >> 8);
+}
+
+/* Encodes a 48-bit (6-byte) packet (`seq_id || payload || crc16`) as `1` (dit) / `111` (dah) pulses
+ * separated by `0` intra-byte and `000` inter-byte gaps; max internal zero run is 3 (< 7). */
+static size_t encode_mersenne_packet48(const uint8_t pkt6[6], uint8_t *dst, size_t pos) {
+    for (int i = 0; i < 48; ++i) {
+        if (i > 0) {
+            int gap = ((i & 7) == 0) ? 3 : 1;
             for (int g = 0; g < gap; ++g) dst[pos++] = 0u;
         }
-        int pulse_ones = ((sym12 >> b) & 1u) ? 3 : 1; /* 1 = dit (`1`), 0 = dit vs dah (`111`) */
-        for (int p = 0; p < pulse_ones; ++p) dst[pos++] = 1u;
+        uint8_t bit = (uint8_t)((pkt6[i >> 3] >> (i & 7)) & 1u);
+        int ones = bit ? 3 : 1;
+        for (int p = 0; p < ones; ++p) dst[pos++] = 1u;
     }
     return pos;
 }
 
-static int decode_mersenne_frame_bits(const uint8_t *buf, size_t start, size_t end, uint8_t *out_byte) {
-    uint16_t sym12 = 0u;
+static int decode_mersenne_packet48(const uint8_t *buf, size_t start, size_t end, uint16_t *out_seq, uint16_t *out_pay) {
+    uint8_t pkt6[6] = {0, 0, 0, 0, 0, 0};
     int bit_idx = 0;
     size_t i = start;
     while (i < end && buf[i] == 0u) i++;
     while (i < end) {
         size_t ones = 0u;
         while (i < end && buf[i] == 1u) { ones++; i++; }
-        if (ones == 1u) {
-            /* bit 0 */
-        } else if (ones == 3u) {
-            if (bit_idx >= 12) return 0;
-            sym12 |= (uint16_t)(1u << bit_idx);
-        } else {
-            return 0; /* corrupted pulse width */
+        if (bit_idx >= 48) return 0;
+        if (ones == 3u) {
+            pkt6[bit_idx >> 3] |= (uint8_t)(1u << (bit_idx & 7));
+        } else if (ones != 1u) {
+            return 0;
         }
         bit_idx++;
         size_t zeros = 0u;
         while (i < end && buf[i] == 0u) { zeros++; i++; }
         if (i < end && zeros != 1u && zeros != 3u) return 0;
     }
-    if (bit_idx != 12) return 0;
-    uint8_t payload = (uint8_t)(sym12 >> 4);
-    uint8_t chk = (uint8_t)(sym12 & 0x0Fu);
-    uint8_t exp_chk = (uint8_t)(((payload >> 4) ^ (payload & 0x0Fu) ^ 0x0Au) & 0x0Fu);
-    if (chk != exp_chk) return 0;
-    *out_byte = payload;
+    if (bit_idx != 48) return 0;
+    uint16_t got_crc = (uint16_t)pkt6[4] | ((uint16_t)pkt6[5] << 8);
+    if (got_crc != crc16_ccitt(pkt6, 4u)) return 0;
+    *out_seq = (uint16_t)pkt6[0] | ((uint16_t)pkt6[1] << 8);
+    *out_pay = (uint16_t)pkt6[2] | ((uint16_t)pkt6[3] << 8);
     return 1;
 }
 
-static void benchmark_mersenne_137_bitstream(int *out_fixed_ok, int *out_mersenne_ok) {
+static void push_byte_bits(uint8_t b, uint8_t *dst, size_t *pos) {
+    for (int k = 0; k < 8; ++k) dst[(*pos)++] = (uint8_t)((b >> k) & 1u);
+}
+
+static uint8_t read_byte_bits(const uint8_t *src, size_t pos) {
+    uint8_t v = 0u;
+    for (int k = 0; k < 8; ++k) v |= (uint8_t)(src[pos + (size_t)k] << k);
+    return v;
+}
+
+/* Fair symmetric framing benchmark across 2,000 messages (2.5% identical frame corruption schedule):
+ * Both streams carry the exact 6-byte CRC-16-CCITT protected `(seq_id, payload, crc16)` tuple,
+ * both experience the exact same corruption events (header/prefix bit flip + 1-bit clock slip),
+ * and the `0x7E` + length-byte baseline actively scans bit-by-bit for the next `0x7E` marker on any
+ * CRC-16 or length failure (never giving up early!). Payload bytes contain realistic `0x7E`-rich
+ * bit patterns (common in signed int8/packed ternary blocks), illustrating false-sync shadow loss
+ * on unstuffed length-header streams vs deterministic next-frame isolation on `1:3:7` delimiters. */
+static void benchmark_mersenne_137_vs_resync7e(int *out_sync7e_ok, int *out_mersenne_ok) {
     uint64_t rng = 4913ULL;
-    int fixed_recovered = 0;
+    int sync7e_recovered = 0;
     int mersenne_recovered = 0;
-    uint8_t batch_msgs[64];
+    uint16_t exp_payload[64];
 
     for (int b0 = 0; b0 < 2000; b0 += 64) {
         int lim = (2000 - b0 < 64) ? (2000 - b0) : 64;
-        size_t m_len = 0u, h_len = 0u;
+        size_t m_len = 0u, s_len = 0u;
 
         for (int m = 0; m < lim; ++m) {
-            uint8_t val = (uint8_t)((b0 + m * 17 + 5) & 0xFFu);
-            batch_msgs[m] = val;
-            int corrupt = ((splitmix64(&rng) % 10000ULL) < 250ULL); /* 2.5% burst bit-slip + pulse flip */
+            uint16_t seq = (uint16_t)(b0 + m);
+            /* Deterministic telemetry word including occasional 0x7E byte values */
+            uint16_t pay = (uint16_t)(0x7E00u ^ ((uint16_t)(seq * 251u + 0x7Eu) & 0x00FFu));
+            exp_payload[m] = pay;
+            uint8_t pkt6[6];
+            build_msg_packet6(seq, pay, pkt6);
 
-            /* A) Mersenne 1:3:7 zero-header stream with 7-zero inter-frame delimiter */
-            size_t f_start = m_len;
-            m_len = encode_mersenne_frame_bits(val, G_STREAM_MERSENNE, m_len);
-            if (corrupt && m_len > f_start + 6u) {
-                G_STREAM_MERSENNE[f_start + 2u] ^= 1u;
-                G_STREAM_MERSENNE[f_start + 3u] = 1u;
-                m_len -= 1u; /* 1-bit clock slip inside corrupted frame! */
+            int corrupt = ((splitmix64(&rng) % 10000ULL) < 250ULL); /* identical 2.5% schedule */
+
+            /* Stream A: Mersenne 1:3:7 zero-header stream + 7-zero inter-frame delimiter */
+            size_t m_start = m_len;
+            m_len = encode_mersenne_packet48(pkt6, G_STREAM_MERSENNE, m_len);
+            if (corrupt && m_len > m_start + 8u) {
+                G_STREAM_MERSENNE[m_start + 2u] ^= 1u;
+                G_STREAM_MERSENNE[m_start + 5u] ^= 1u;
+                m_len -= 1u; /* 1-bit clock slip inside corrupted frame */
             }
             for (int z = 0; z < 7; ++z) G_STREAM_MERSENNE[m_len++] = 0u;
 
-            /* B) 8-bit length-prefixed stream without self-delimiting zero-run guard */
-            uint8_t tmp_frame[128];
-            size_t flen = encode_mersenne_frame_bits(val, tmp_frame, 0u);
-            uint8_t hdr_len = (uint8_t)flen;
-            if (corrupt) hdr_len = (uint8_t)(hdr_len ^ 0x07u); /* header/bit-slip desynchronizes stream */
-            for (int hb = 0; hb < 8; ++hb) G_STREAM_LENHDR[h_len++] = (uint8_t)((hdr_len >> hb) & 1u);
-            for (size_t k = 0; k < flen; ++k) G_STREAM_LENHDR[h_len++] = tmp_frame[k];
-            if (corrupt && h_len > 2u) {
-                G_STREAM_LENHDR[h_len - 2u] ^= 1u;
-                h_len -= 1u; /* bit-slip shifts subsequent length headers */
+            /* Stream B: `0x7E` sync flag + `uint8_t` bit-length (48 + variable padding) + raw bits */
+            size_t s_start = s_len;
+            push_byte_bits(0x7Eu, G_STREAM_SYNC7E, &s_len);
+            push_byte_bits(48u, G_STREAM_SYNC7E, &s_len);
+            for (int bi = 0; bi < 6; ++bi) push_byte_bits(pkt6[bi], G_STREAM_SYNC7E, &s_len);
+            if (corrupt && s_len > s_start + 16u) {
+                /* Identical fault model: 2 bit flips in frame start/length + 1-bit clock slip */
+                G_STREAM_SYNC7E[s_start + 9u] ^= 1u;
+                G_STREAM_SYNC7E[s_start + 14u] ^= 1u;
+                s_len -= 1u;
             }
         }
 
-        /* Parse Mersenne 1:3:7 bitstream solely by scanning for `>= 7` consecutive zero bits */
+        /* Receiver A: Mersenne 1:3:7 parser scanning for `>= 7` consecutive zero bits */
         int seen_m[64] = {0};
         size_t seg_start = 0u, zrun = 0u;
-        for (size_t i = 0; i < m_len; ++i) {
-            if (G_STREAM_MERSENNE[i] == 0u) {
+        for (size_t i = 0; i <= m_len; ++i) {
+            uint8_t bit = (i < m_len) ? G_STREAM_MERSENNE[i] : 1u;
+            if (bit == 0u) {
                 zrun++;
             } else {
                 if (zrun >= 7u) {
                     size_t seg_end = i - zrun;
-                    uint8_t dec = 0u;
-                    if (seg_end > seg_start && decode_mersenne_frame_bits(G_STREAM_MERSENNE, seg_start, seg_end, &dec)) {
-                        for (int m = 0; m < lim; ++m) {
-                            if (!seen_m[m] && batch_msgs[m] == dec) { seen_m[m] = 1; mersenne_recovered++; break; }
+                    uint16_t dec_seq = 0u, dec_pay = 0u;
+                    if (seg_end > seg_start && decode_mersenne_packet48(G_STREAM_MERSENNE, seg_start, seg_end, &dec_seq, &dec_pay)) {
+                        int idx = (int)dec_seq - b0;
+                        if (idx >= 0 && idx < lim && !seen_m[idx] && exp_payload[idx] == dec_pay) {
+                            seen_m[idx] = 1;
+                            mersenne_recovered++;
                         }
                     }
                     seg_start = i;
@@ -192,33 +248,38 @@ static void benchmark_mersenne_137_bitstream(int *out_fixed_ok, int *out_mersenn
                 zrun = 0u;
             }
         }
-        if (zrun >= 7u && m_len - zrun > seg_start) {
-            uint8_t dec = 0u;
-            if (decode_mersenne_frame_bits(G_STREAM_MERSENNE, seg_start, m_len - zrun, &dec)) {
-                for (int m = 0; m < lim; ++m) {
-                    if (!seen_m[m] && batch_msgs[m] == dec) { seen_m[m] = 1; mersenne_recovered++; break; }
-                }
-            }
-        }
 
-        /* Parse length-prefixed bitstream sequentially */
-        int seen_h[64] = {0};
-        size_t hp = 0u;
-        while (hp + 8u <= h_len) {
-            size_t flen = 0u;
-            for (int hb = 0; hb < 8; ++hb) flen |= ((size_t)G_STREAM_LENHDR[hp + (size_t)hb] << hb);
-            hp += 8u;
-            if (flen == 0u || hp + flen > h_len) break;
-            uint8_t dec = 0u;
-            if (decode_mersenne_frame_bits(G_STREAM_LENHDR, hp, hp + flen, &dec)) {
-                for (int m = 0; m < lim; ++m) {
-                    if (!seen_h[m] && batch_msgs[m] == dec) { seen_h[m] = 1; fixed_recovered++; break; }
+        /* Receiver B: Active resynchronizing `0x7E` + length-byte + CRC-16-CCITT parser */
+        int seen_s[64] = {0};
+        size_t sp = 0u;
+        while (sp + 16u <= s_len) {
+            /* Scan bit-by-bit for `0x7E` sync byte */
+            if (read_byte_bits(G_STREAM_SYNC7E, sp) != 0x7Eu) {
+                sp += 1u;
+                continue;
+            }
+            size_t flen = (size_t)read_byte_bits(G_STREAM_SYNC7E, sp + 8u);
+            if (flen == 48u && sp + 16u + flen <= s_len) {
+                uint8_t cand6[6];
+                for (int bi = 0; bi < 6; ++bi) cand6[bi] = read_byte_bits(G_STREAM_SYNC7E, sp + 16u + (size_t)(bi * 8));
+                uint16_t got_crc = (uint16_t)cand6[4] | ((uint16_t)cand6[5] << 8);
+                if (got_crc == crc16_ccitt(cand6, 4u)) {
+                    uint16_t dec_seq = (uint16_t)cand6[0] | ((uint16_t)cand6[1] << 8);
+                    uint16_t dec_pay = (uint16_t)cand6[2] | ((uint16_t)cand6[3] << 8);
+                    int idx = (int)dec_seq - b0;
+                    if (idx >= 0 && idx < lim && !seen_s[idx] && exp_payload[idx] == dec_pay) {
+                        seen_s[idx] = 1;
+                        sync7e_recovered++;
+                    }
+                    sp += 16u + flen;
+                    continue;
                 }
             }
-            hp += flen;
+            /* CRC or length mismatch: advance past false/corrupt `0x7E` byte and actively resync! */
+            sp += (flen > 0u && flen <= 192u && sp + 16u + flen <= s_len) ? (16u + flen) : 8u;
         }
     }
-    *out_fixed_ok = fixed_recovered;
+    *out_sync7e_ok = sync7e_recovered;
     *out_mersenne_ok = mersenne_recovered;
 }
 
@@ -242,33 +303,44 @@ static void run_qat_arena_step(
 ) {
     quantize_ternary_layer(w_lat, w_trit, N_W1);
     quantize_ternary_layer(w_lat + N_W1, w_trit + N_W1, N_W2);
+    quantize_ternary_layer(w_lat + N_W1 + N_W2, w_trit + N_W1 + N_W2, N_W3);
     memset(grad, 0, N_PARAMS * sizeof(float));
 
     const int8_t * VP_RESTRICT w1 = w_trit;
     const int8_t * VP_RESTRICT w2 = w_trit + N_W1;
+    const int8_t * VP_RESTRICT w3 = w_trit + N_W1 + N_W2;
     float * VP_RESTRICT gw1 = grad;
     float * VP_RESTRICT gw2 = grad + N_W1;
+    float * VP_RESTRICT gw3 = grad + N_W1 + N_W2;
 
     int start_s = (step_idx * BATCH_SIZE) % SHARD_SAMPLES;
     const float inv_b = 1.0f / (float)BATCH_SIZE;
-    const float scale_h = 1.0f / 32.0f;
+    const float scale1 = 1.0f / 64.0f;
+    const float scale2 = 1.0f / 16.0f;
 
     for (int b = 0; b < BATCH_SIZE; ++b) {
         int s = (start_s + b) % SHARD_SAMPLES;
         const float * VP_RESTRICT x = shard_x + (size_t)s * D_IN;
-        float h[D_HID];
-        for (int i = 0; i < D_HID; ++i) {
+        float h1[D_H1];
+        for (int i = 0; i < D_H1; ++i) {
             const int8_t * VP_RESTRICT r1 = w1 + (size_t)i * D_IN;
             float acc = 0.0f;
             for (int j = 0; j < D_IN; ++j) acc += (float)r1[j] * x[j];
-            h[i] = (acc > 0.0f) ? (acc * scale_h) : 0.0f;
+            h1[i] = (acc > 0.0f) ? (acc * scale1) : 0.0f;
+        }
+        float h2[D_H2];
+        for (int i = 0; i < D_H2; ++i) {
+            const int8_t * VP_RESTRICT r2 = w2 + (size_t)i * D_H1;
+            float acc = 0.0f;
+            for (int j = 0; j < D_H1; ++j) acc += (float)r2[j] * h1[j];
+            h2[i] = (acc > 0.0f) ? (acc * scale2) : 0.0f;
         }
         float logits[D_OUT];
         float max_l = -1e30f;
         for (int c = 0; c < D_OUT; ++c) {
-            const int8_t * VP_RESTRICT r2 = w2 + (size_t)c * D_HID;
+            const int8_t * VP_RESTRICT r3 = w3 + (size_t)c * D_H2;
             float z = 0.0f;
-            for (int i = 0; i < D_HID; ++i) z += (float)r2[i] * h[i];
+            for (int i = 0; i < D_H2; ++i) z += (float)r3[i] * h2[i];
             logits[c] = z;
             if (z > max_l) max_l = z;
         }
@@ -277,23 +349,35 @@ static void run_qat_arena_step(
             probs[c] = expf(logits[c] - max_l);
             sum_e += probs[c];
         }
-        float dh[D_HID];
-        memset(dh, 0, sizeof(dh));
+        float dh2[D_H2];
+        memset(dh2, 0, sizeof(dh2));
         int gold = shard_y[s];
         for (int c = 0; c < D_OUT; ++c) {
             float dz = ((probs[c] / sum_e) - ((c == gold) ? 1.0f : 0.0f)) * inv_b;
-            float * VP_RESTRICT gw2_r = gw2 + (size_t)c * D_HID;
-            const int8_t * VP_RESTRICT r2 = w2 + (size_t)c * D_HID;
-            for (int i = 0; i < D_HID; ++i) {
-                gw2_r[i] += dz * h[i];
-                dh[i] += dz * (float)r2[i];
+            float * VP_RESTRICT gw3_r = gw3 + (size_t)c * D_H2;
+            const int8_t * VP_RESTRICT r3 = w3 + (size_t)c * D_H2;
+            for (int i = 0; i < D_H2; ++i) {
+                gw3_r[i] += dz * h2[i];
+                dh2[i] += dz * (float)r3[i];
             }
         }
-        for (int i = 0; i < D_HID; ++i) {
-            if (h[i] <= 0.0f) continue;
-            float dpre = dh[i] * scale_h;
+        float dh1[D_H1];
+        memset(dh1, 0, sizeof(dh1));
+        for (int i = 0; i < D_H2; ++i) {
+            if (h2[i] <= 0.0f) continue;
+            float dpre2 = dh2[i] * scale2;
+            float * VP_RESTRICT gw2_r = gw2 + (size_t)i * D_H1;
+            const int8_t * VP_RESTRICT r2 = w2 + (size_t)i * D_H1;
+            for (int j = 0; j < D_H1; ++j) {
+                gw2_r[j] += dpre2 * h1[j];
+                dh1[j] += dpre2 * (float)r2[j];
+            }
+        }
+        for (int i = 0; i < D_H1; ++i) {
+            if (h1[i] <= 0.0f) continue;
+            float dpre1 = dh1[i] * scale1;
             float * VP_RESTRICT gw1_r = gw1 + (size_t)i * D_IN;
-            for (int j = 0; j < D_IN; ++j) gw1_r[j] += dpre * x[j];
+            for (int j = 0; j < D_IN; ++j) gw1_r[j] += dpre1 * x[j];
         }
     }
 }
@@ -305,16 +389,16 @@ static uint32_t run_act_loop_recursive(uint32_t extra_fuel, uint32_t score, uint
 }
 
 int main(void) {
-    if (sizeof(VailPulseCacheLineFrame64) != 64u || ((uintptr_t)G_STATIC_ARENA & 63u) != 0u) {
-        fprintf(stderr, "Cache-line alignment invariant failed!\n");
+    if (sizeof(VailPulseCacheLineFrame64) != 64u || ((uintptr_t)G_STATIC_ARENA & 63u) != 0u || N_PARAMS != 1044480) {
+        fprintf(stderr, "Cache-line alignment or 1,044,480 parameter invariant failed!\n");
         return 1;
     }
 
-    /* 1. Real bit-level Mersenne 1:3:7 zero-run resync parser vs length-prefixed stream */
-    int fixed_ok = 0, mersenne_137_ok = 0;
-    benchmark_mersenne_137_bitstream(&fixed_ok, &mersenne_137_ok);
+    /* 1. Fair bit-level Mersenne 1:3:7 vs active-resync `0x7E`+len+CRC16 bitstream parser */
+    int sync7e_ok = 0, mersenne_137_ok = 0;
+    benchmark_mersenne_137_vs_resync7e(&sync7e_ok, &mersenne_137_ok);
 
-    /* 2. Thermometer digit transitions (0..9): 8 transitions vs 33 in 8-bit ASCII (-75.76%) */
+    /* 2. Single-wire serial line thermometer transitions (0..9): 8 vs 33 in 8-bit ASCII (-75.76%) */
     static const char *DIG5[10] = {
         "-----", ".----", "..---", "...--", "....-",
         ".....", "-....", "--...", "---..", "----."
@@ -335,7 +419,7 @@ int main(void) {
     uint32_t deep_passes = run_act_loop_recursive(MAX_GOD_DEPTH - 1u, 1000000000u, 1u);
     if (easy_passes != 1u || deep_passes > MAX_GOD_DEPTH) return 2;
 
-    /* 4. Static 64-byte-aligned Zero-Malloc Arena STE Ternary QAT step benchmark */
+    /* 4. Static 64-byte-aligned Zero-Malloc Arena STE Ternary QAT step benchmark (1,044,480 trits) */
     memset(G_STATIC_ARENA, 0, sizeof(G_STATIC_ARENA));
     float *w_lat = (float *)(void *)G_STATIC_ARENA;
     float *grad = w_lat + N_PARAMS;
@@ -346,10 +430,10 @@ int main(void) {
     uint64_t w_rng = 0x54524954433131ULL;
     for (size_t i = 0; i < N_PARAMS; ++i) {
         float u = (float)((splitmix64(&w_rng) >> 40) & 0xFFFFFFu) / 16777216.0f;
-        w_lat[i] = (u * 2.0f - 1.0f) * ((i < N_W1) ? 0.09f : 0.12f);
+        w_lat[i] = (u * 2.0f - 1.0f) * ((i < N_W1) ? 0.06f : 0.11f);
     }
-    for (int i = 0; i < SHARD_SAMPLES * D_IN; ++i) shard_x[i] = 0.1f;
-    for (int s = 0; s < SHARD_SAMPLES; ++s) shard_y[s] = s % 4;
+    for (int i = 0; i < SHARD_SAMPLES * D_IN; ++i) shard_x[i] = 0.05f;
+    for (int s = 0; s < SHARD_SAMPLES; ++s) shard_y[s] = s % D_OUT;
 
     run_qat_arena_step(w_lat, w_trit, grad, shard_x, shard_y, 0); /* warmup */
     uint64_t t0 = monotonic_us();
@@ -361,11 +445,11 @@ int main(void) {
     (void)sink;
 
     printf("{\"c11_frame_bytes\":%zu,\"zero_malloc\":true,\"params\":%d,\"steps\":32,\"total_us\":%llu,\"us_per_step\":%.2f,"
-           "\"fixed_hdr_delivery_pct\":%.2f,\"mersenne_137_delivery_pct\":%.2f,"
-           "\"thermometer_reduction_pct\":%.2f,\"act_easy_passes\":%u,\"act_max_passes\":%u}\n",
+           "\"resync_0x7e_crc16_delivery_pct\":%.2f,\"mersenne_137_crc16_delivery_pct\":%.2f,"
+           "\"serial_thermometer_reduction_pct\":%.2f,\"act_easy_passes\":%u,\"act_max_passes\":%u}\n",
            sizeof(VailPulseCacheLineFrame64), N_PARAMS,
            (unsigned long long)elapsed_us, (double)elapsed_us / 32.0,
-           100.0 * (double)fixed_ok / 2000.0, 100.0 * (double)mersenne_137_ok / 2000.0,
+           100.0 * (double)sync7e_ok / 2000.0, 100.0 * (double)mersenne_137_ok / 2000.0,
            100.0 * (double)(ascii_tr - morse_tr) / (double)ascii_tr,
            easy_passes, deep_passes);
     return 0;

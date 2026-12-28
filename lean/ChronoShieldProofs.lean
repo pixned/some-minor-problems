@@ -514,36 +514,108 @@ theorem overallParity_flipBitAt : ∀ (n : Nat) (pos : Fin n) (word : PolyF2 n),
       cases xorFin m (fun i => word ⟨i.val + 1, Nat.succ_lt_succ i.isLt⟩) <;>
       rfl
 
-/-- SECDED Single-Error Correction vs Double-Error Detection Separation:
-    Let `syndrome : PolyF2 n -> Nat` be any linear parity-check syndrome map of a distance-`>= 3` Hamming code
-    (such as `(71,64)` extended to `(72,64)` by overall even parity `xorFin n code = false`), where every
-    1-bit and 2-bit corrupted word has `syndrome != 0`. Then:
-    - Any 1-bit error `flipBitAt i code` has `(syndrome != 0, overallParity = true)` -> uniquely tagged 1-bit fault.
-    - Any 2-bit error `flipBitAt j (flipBitAt i code)` (`i != j`) has `(syndrome != 0, overallParity = false)` ->
-      strictly disjoint from both clean codewords (`syndrome = 0`) and all 1-bit errors (`overallParity = true`)! -/
-theorem secded_single_vs_double_distance {n : Nat}
-    (code : PolyF2 n) (syndrome : PolyF2 n → Nat)
-    (i j : Fin n)
-    (hCleanEven : xorFin n code = false)
-    (hCleanSyn  : syndrome code = 0)
-    (hSingleSyn : syndrome (flipBitAt i code) ≠ 0)
-    (hDoubleSyn : syndrome (flipBitAt j (flipBitAt i code)) ≠ 0) :
+/-- Concrete `(72,64)` Extended Hamming SECDED Parity-Check Matrix `H` (`7` syndrome bits + overall even parity):
+    Bit `0` carries overall even parity (`colBit72 0 b = false` for all `b : Fin 7`), while bits `1..71` carry
+    distinct non-zero 7-bit binary column tags `1..71` (`colBit72 k b = k.val.testBit b.val`). -/
+def colBit72 (k : Fin 72) (b : Fin 7) : Bool :=
+  k.val.testBit b.val
+
+def secdedSynBit72 (w : PolyF2 72) (b : Fin 7) : Bool :=
+  xorFin 72 (fun k => w k && colBit72 k b)
+
+theorem secdedSynBit72_flipBitAt (w : PolyF2 72) (i : Fin 72) (b : Fin 7) :
+    secdedSynBit72 (flipBitAt i w) b = (secdedSynBit72 w b != colBit72 i b) := by
+  unfold secdedSynBit72
+  cases hCol : colBit72 i b with
+  | false =>
+      have hSame : (fun k : Fin 72 => flipBitAt i w k && colBit72 k b) =
+                   (fun k : Fin 72 => w k && colBit72 k b) := by
+        funext k
+        unfold flipBitAt
+        by_cases hk : k.val = i.val
+        · have hFin : k = i := Fin.ext hk
+          subst hFin
+          simp [hCol]
+        · have hF : (k.val == i.val) = false := by
+            cases hb : (k.val == i.val)
+            · rfl
+            · simp at hb; exact False.elim (hk hb)
+          rw [hF]
+          rfl
+      rw [hSame, Bool.bne_false]
+  | true =>
+      have hFlip : (fun k : Fin 72 => flipBitAt i w k && colBit72 k b) =
+                   flipBitAt i (fun k : Fin 72 => w k && colBit72 k b) := by
+        funext k
+        unfold flipBitAt
+        by_cases hk : k.val = i.val
+        · have hFin : k = i := Fin.ext hk
+          subst hFin
+          simp [hCol]
+        · have hF : (k.val == i.val) = false := by
+            cases hb : (k.val == i.val)
+            · rfl
+            · simp at hb; exact False.elim (hk hb)
+          rw [hF]
+          rfl
+      rw [hFlip, overallParity_flipBitAt 72 i (fun k : Fin 72 => w k && colBit72 k b)]
+      cases xorFin 72 (fun k : Fin 72 => w k && colBit72 k b) <;> rfl
+
+def distinctCols72Check : Bool :=
+  (List.finRange 72).all (fun i =>
+    (List.finRange 72).all (fun j =>
+      (i == j) || (List.finRange 7).any (fun b => colBit72 i b != colBit72 j b)))
+
+theorem distinctCols72_differ_on_some_bit (i j : Fin 72) (hNe : i ≠ j) :
+    ∃ b : Fin 7, (colBit72 i b != colBit72 j b) = true := by
+  have hAll : distinctCols72Check = true := by decide
+  unfold distinctCols72Check at hAll
+  rw [List.all_eq_true] at hAll
+  have hi := hAll i (List.mem_finRange i)
+  rw [List.all_eq_true] at hi
+  have hj := hi j (List.mem_finRange j)
+  have hNeB : (i == j) = false := by
+    cases hb : (i == j)
+    · rfl
+    · simp at hb; exact False.elim (hNe hb)
+  rw [hNeB, Bool.false_or, List.any_eq_true] at hj
+  rcases hj with ⟨b, _, hb⟩
+  exact ⟨b, hb⟩
+
+/-- Concrete `(72,64)` Extended Hamming SECDED Single-vs-Double Fault Separation (Zero External Syndrome Assumptions):
+    For any valid `(72,64)` codeword `code` (`xorFin 72 code = false` and `∀ b, secdedSynBit72 code b = false`)
+    and any two DISTINCT bit positions `i ≠ j : Fin 72`:
+    - 1-bit error `w1 := flipBitAt i code` has `xorFin 72 w1 = true` (odd overall parity -> 1-bit correction path).
+    - 2-bit error `w2 := flipBitAt j (flipBitAt i code)` has `xorFin 72 w2 = false` (even overall parity) AND
+      a provably non-zero concrete 7-bit Hamming syndrome (`∃ b : Fin 7, secdedSynBit72 w2 b = true`),
+      strictly separating all $\binom{72}{2} = 2,556$ double-bit faults from both clean codewords and 1-bit errors! -/
+theorem secded_single_vs_double_distance
+    (code : PolyF2 72) (i j : Fin 72)
+    (hDistinct  : i ≠ j)
+    (hCleanEven : xorFin 72 code = false)
+    (hCleanSyn  : ∀ b : Fin 7, secdedSynBit72 code b = false) :
     let w1 := flipBitAt i code
     let w2 := flipBitAt j (flipBitAt i code)
-    (syndrome w1 ≠ 0 ∧ xorFin n w1 = true) ∧
-    (syndrome w2 ≠ 0 ∧ xorFin n w2 = false) ∧
-    (xorFin n w1 ≠ xorFin n w2) ∧
-    (syndrome w2 ≠ syndrome code) := by
+    xorFin 72 w1 = true ∧
+    xorFin 72 w2 = false ∧
+    xorFin 72 w1 ≠ xorFin 72 w2 ∧
+    (∃ b : Fin 7, secdedSynBit72 w2 b = true) := by
   dsimp only
-  have hP1 : xorFin n (flipBitAt i code) = true := by
-    rw [overallParity_flipBitAt n i code, hCleanEven]
+  have hP1 : xorFin 72 (flipBitAt i code) = true := by
+    rw [overallParity_flipBitAt 72 i code, hCleanEven]
     rfl
-  have hP2 : xorFin n (flipBitAt j (flipBitAt i code)) = false := by
-    rw [overallParity_flipBitAt n j (flipBitAt i code), hP1]
+  have hP2 : xorFin 72 (flipBitAt j (flipBitAt i code)) = false := by
+    rw [overallParity_flipBitAt 72 j (flipBitAt i code), hP1]
     rfl
-  refine ⟨⟨hSingleSyn, hP1⟩, ⟨hDoubleSyn, hP2⟩, ?_, ?_⟩
+  refine ⟨hP1, hP2, ?_, ?_⟩
   · rw [hP1, hP2]; decide
-  · rw [hCleanSyn]; exact hDoubleSyn
+  · rcases distinctCols72_differ_on_some_bit i j hDistinct with ⟨b, hb⟩
+    refine ⟨b, ?_⟩
+    rw [secdedSynBit72_flipBitAt (flipBitAt i code) j b,
+        secdedSynBit72_flipBitAt code i b,
+        hCleanSyn b,
+        Bool.false_bne]
+    exact hb
 
 theorem lease_64b_exact_layout :
     let headerBytes : Nat := 24
@@ -645,19 +717,31 @@ structure AgentLoopState where
   stallStreak         : Nat
   qualityScore        : Nat
   marginalGain        : Nat
+  explicitClaim       : Bool := false
+  repeatedFingerprint : Bool := false
+  pingPongCycle       : Bool := false
 deriving DecidableEq, Repr
 
 structure StepObservation where
-  candidateSyndromes : Nat
-  candidateQuality   : Nat
-  candidateGain      : Nat
+  candidateSyndromes  : Nat
+  candidateQuality    : Nat
+  candidateGain       : Nat
+  candidateClaim      : Bool := false
+  repeatedFingerprint : Bool := false
+  pingPongCycle       : Bool := false
 deriving DecidableEq, Repr
 
+/-- Unified Optimal Stopping Referee (`decideStop`), matching the Safe-Rust verifier 1-to-1:
+    - When `unresolvedSyndromes == 0`, converges if `qMin <= qualityScore` and `(marginalGain < costThreshold || explicitClaim)`.
+    - Otherwise halts immediately with `.BudgetOrPingPongCut` on `remainingFuel == 0`, `repeatedFingerprint`, or `pingPongCycle`.
+    - Otherwise triggers `.PivotStrategy` when `maxStall <= stallStreak`, else `.ContinueStep`. -/
 def decideStop (st : AgentLoopState) (qMin costThreshold maxStall : Nat) : StopVerdict :=
   if st.unresolvedSyndromes == 0 then
-    if decide (qMin ≤ st.qualityScore) && decide (st.marginalGain < costThreshold) then
+    if decide (qMin ≤ st.qualityScore) && (decide (st.marginalGain < costThreshold) || st.explicitClaim) then
       .ConvergedDone
     else if st.remainingFuel == 0 then
+      .BudgetOrPingPongCut
+    else if st.repeatedFingerprint || st.pingPongCycle then
       .BudgetOrPingPongCut
     else if decide (maxStall ≤ st.stallStreak) then
       .PivotStrategy
@@ -665,20 +749,13 @@ def decideStop (st : AgentLoopState) (qMin costThreshold maxStall : Nat) : StopV
       .ContinueStep
   else if st.remainingFuel == 0 then
     .BudgetOrPingPongCut
+  else if st.repeatedFingerprint || st.pingPongCycle then
+    .BudgetOrPingPongCut
   else if decide (maxStall ≤ st.stallStreak) then
     .PivotStrategy
   else
     .ContinueStep
 
-/-- Concrete referee-governed agent step transition:
-    - Terminal verdicts (`.ConvergedDone` or `.BudgetOrPingPongCut`) halt immediately (`Sum.inl verdict`).
-    - Active verdicts (`.ContinueStep` or `.PivotStrategy`):
-      * Strictly resolving >= 1 syndrome (`obs.candidateSyndromes < st.unresolvedSyndromes`) commits the improvement,
-        resets `remainingFuel := bMax`, and clears `stallStreak := 0`.
-      * Equal syndromes (`obs.candidateSyndromes == st.unresolvedSyndromes`) burns 1 fuel unit (`st.remainingFuel - 1`);
-        if `.PivotStrategy` fired, the strategy pivot resets `stallStreak := 0`, else increments `stallStreak + 1`.
-      * Regressing edits (`obs.candidateSyndromes > st.unresolvedSyndromes`) are rolled back to `st.unresolvedSyndromes`
-        while burning 1 fuel unit (`st.remainingFuel - 1`), preventing Lyapunov non-monotonicity! -/
 def stepAgentLoop (bMax qMin costThreshold maxStall : Nat)
     (st : AgentLoopState) (obs : StepObservation) : Sum StopVerdict AgentLoopState :=
   let v := decideStop st qMin costThreshold maxStall
@@ -691,26 +768,41 @@ def stepAgentLoop (bMax qMin costThreshold maxStall : Nat)
                   remainingFuel       := bMax,
                   stallStreak         := 0,
                   qualityScore        := obs.candidateQuality,
-                  marginalGain        := obs.candidateGain }
+                  marginalGain        := obs.candidateGain,
+                  explicitClaim       := obs.candidateClaim,
+                  repeatedFingerprint := obs.repeatedFingerprint,
+                  pingPongCycle       := obs.pingPongCycle }
       else
-        Sum.inr { st with remainingFuel := st.remainingFuel - 1,
-                          stallStreak   := 0 }
+        Sum.inr { st with remainingFuel       := st.remainingFuel - 1,
+                          stallStreak         := 0,
+                          explicitClaim       := obs.candidateClaim,
+                          repeatedFingerprint := obs.repeatedFingerprint,
+                          pingPongCycle       := obs.pingPongCycle }
   | .ContinueStep =>
       if obs.candidateSyndromes < st.unresolvedSyndromes then
         Sum.inr { unresolvedSyndromes := obs.candidateSyndromes,
                   remainingFuel       := bMax,
                   stallStreak         := 0,
                   qualityScore        := obs.candidateQuality,
-                  marginalGain        := obs.candidateGain }
+                  marginalGain        := obs.candidateGain,
+                  explicitClaim       := obs.candidateClaim,
+                  repeatedFingerprint := obs.repeatedFingerprint,
+                  pingPongCycle       := obs.pingPongCycle }
       else if obs.candidateSyndromes == st.unresolvedSyndromes then
         Sum.inr { unresolvedSyndromes := st.unresolvedSyndromes,
                   remainingFuel       := st.remainingFuel - 1,
                   stallStreak         := st.stallStreak + 1,
                   qualityScore        := obs.candidateQuality,
-                  marginalGain        := obs.candidateGain }
+                  marginalGain        := obs.candidateGain,
+                  explicitClaim       := obs.candidateClaim,
+                  repeatedFingerprint := obs.repeatedFingerprint,
+                  pingPongCycle       := obs.pingPongCycle }
       else
-        Sum.inr { st with remainingFuel := st.remainingFuel - 1,
-                          stallStreak   := st.stallStreak + 1 }
+        Sum.inr { st with remainingFuel       := st.remainingFuel - 1,
+                          stallStreak         := st.stallStreak + 1,
+                          explicitClaim       := obs.candidateClaim,
+                          repeatedFingerprint := obs.repeatedFingerprint,
+                          pingPongCycle       := obs.pingPongCycle }
 
 theorem chronostop_blocks_hallucinated_early_exit
     (st : AgentLoopState) (qMin costThreshold maxStall : Nat)
@@ -725,26 +817,32 @@ theorem chronostop_blocks_hallucinated_early_exit
   simp only [Bool.false_eq_true, ↓reduceIte]
   split
   · decide
-  · split <;> decide
+  · split
+    · decide
+    · split <;> decide
 
-/-- Sound Convergence Guarantee: `ConvergedDone` is emitted ONLY when `unresolvedSyndromes = 0` AND `qMin <= qualityScore`
-    (never merely because `remainingFuel` hit `0`!). -/
+/-- Sound Convergence Guarantee: `ConvergedDone` is emitted ONLY when `unresolvedSyndromes = 0`, `qMin <= qualityScore`,
+    and either marginal gain dropped below `costThreshold` or the agent explicitly claimed completion. -/
 theorem chronostop_never_converges_below_qmin
     (st : AgentLoopState) (qMin costThreshold maxStall : Nat)
     (hConv : decideStop st qMin costThreshold maxStall = .ConvergedDone) :
-    st.unresolvedSyndromes = 0 ∧ qMin ≤ st.qualityScore ∧ st.marginalGain < costThreshold := by
+    st.unresolvedSyndromes = 0 ∧
+    qMin ≤ st.qualityScore ∧
+    (st.marginalGain < costThreshold ∨ st.explicitClaim = true) := by
   unfold decideStop at hConv
   by_cases hS : st.unresolvedSyndromes = 0
   · have hSBeq : (st.unresolvedSyndromes == 0) = true := by simp [hS]
     rw [hSBeq] at hConv
     simp only [↓reduceIte] at hConv
-    cases hQ : (decide (qMin ≤ st.qualityScore) && decide (st.marginalGain < costThreshold))
+    cases hQ : (decide (qMin ≤ st.qualityScore) && (decide (st.marginalGain < costThreshold) || st.explicitClaim))
     · rw [hQ] at hConv
       simp only [Bool.false_eq_true, ↓reduceIte] at hConv
       split at hConv
       · cases hConv
-      · split at hConv <;> cases hConv
-    · simp only [Bool.and_eq_true, decide_eq_true_eq] at hQ
+      · split at hConv
+        · cases hConv
+        · split at hConv <;> cases hConv
+    · simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at hQ
       exact ⟨hS, hQ.1, hQ.2⟩
   · have hNe : (st.unresolvedSyndromes == 0) = false := by
       cases hb : (st.unresolvedSyndromes == 0)
@@ -754,7 +852,9 @@ theorem chronostop_never_converges_below_qmin
     simp only [Bool.false_eq_true, ↓reduceIte] at hConv
     split at hConv
     · cases hConv
-    · split at hConv <;> cases hConv
+    · split at hConv
+      · cases hConv
+      · split at hConv <;> cases hConv
 
 theorem chronostop_instant_convergence_at_sweet_spot
     (st : AgentLoopState) (qMin costThreshold maxStall : Nat)
@@ -765,12 +865,35 @@ theorem chronostop_instant_convergence_at_sweet_spot
   unfold decideStop
   simp [hVerified, hQual, hSweetSpot]
 
-/-- Error-Spiral Pivot Law: Whenever unresolved syndromes remain (`> 0`), fuel remains (`> 0`), and `maxStall <= stallStreak`,
-    `decideStop` deterministically mandates `.PivotStrategy` (never blind `.ContinueStep`). -/
+theorem chronostop_pingpong_or_repeat_cuts_unresolved
+    (st : AgentLoopState) (qMin costThreshold maxStall : Nat)
+    (hUnverified : 0 < st.unresolvedSyndromes)
+    (hCycle : st.repeatedFingerprint = true ∨ st.pingPongCycle = true) :
+    decideStop st qMin costThreshold maxStall = .BudgetOrPingPongCut := by
+  unfold decideStop
+  have hS : (st.unresolvedSyndromes == 0) = false := by
+    cases h : st.unresolvedSyndromes with
+    | zero => omega
+    | succ _ => rfl
+  rw [hS]
+  simp only [Bool.false_eq_true, ↓reduceIte]
+  split
+  · rfl
+  · have hOr : (st.repeatedFingerprint || st.pingPongCycle) = true := by
+      rcases hCycle with h1 | h2
+      · simp [h1]
+      · simp [h2]
+    rw [hOr]
+    rfl
+
+/-- Error-Spiral Pivot Law: Whenever unresolved syndromes remain (`> 0`), fuel remains (`> 0`),
+    no fingerprint/ping-pong cut applies, and `maxStall <= stallStreak`, `decideStop` mandates `.PivotStrategy`. -/
 theorem chronostop_stall_triggers_pivot_strategy
     (st : AgentLoopState) (qMin costThreshold maxStall : Nat)
     (hUnverified : 0 < st.unresolvedSyndromes)
     (hFuelPos : 0 < st.remainingFuel)
+    (hNoRep : st.repeatedFingerprint = false)
+    (hNoPP : st.pingPongCycle = false)
     (hStalled : maxStall ≤ st.stallStreak) :
     decideStop st qMin costThreshold maxStall = .PivotStrategy := by
   unfold decideStop
@@ -782,7 +905,24 @@ theorem chronostop_stall_triggers_pivot_strategy
     cases h : st.remainingFuel with
     | zero => omega
     | succ _ => rfl
-  simp [hS, hF, hStalled]
+  simp [hS, hF, hNoRep, hNoPP, hStalled]
+
+/-- Pivot Stall-Reset Invariant (kills Reviewer-B Round-2 surviving pivot-stall mutant):
+    Every transition out of `.PivotStrategy` in `stepAgentLoop` resets `next.stallStreak = 0`,
+    even when `obs.candidateSyndromes >= st.unresolvedSyndromes`. -/
+theorem chronostop_pivot_resets_stall_streak
+    (bMax qMin costThreshold maxStall : Nat)
+    (st next : AgentLoopState) (obs : StepObservation)
+    (hPiv : decideStop st qMin costThreshold maxStall = .PivotStrategy)
+    (hStep : stepAgentLoop bMax qMin costThreshold maxStall st obs = Sum.inr next) :
+    next.stallStreak = 0 := by
+  unfold stepAgentLoop at hStep
+  dsimp only at hStep
+  rw [hPiv] at hStep
+  dsimp only at hStep
+  by_cases hDrop : obs.candidateSyndromes < st.unresolvedSyndromes
+  · simp [hDrop] at hStep; subst hStep; rfl
+  · simp [hDrop] at hStep; subst hStep; rfl
 
 def lyapunovPotential (bMax : Nat) (st : AgentLoopState) : Nat :=
   st.unresolvedSyndromes * (bMax + 1) + st.remainingFuel
@@ -802,7 +942,7 @@ theorem decideStop_active_implies_fuel_pos
       · rw [hS] at hActive
         simp at hActive
       · rw [hS] at hActive
-        cases hSw : (decide (qMin ≤ st.qualityScore) && decide (st.marginalGain < costThreshold))
+        cases hSw : (decide (qMin ≤ st.qualityScore) && (decide (st.marginalGain < costThreshold) || st.explicitClaim))
         · rw [hSw] at hActive; simp at hActive
         · rw [hSw] at hActive; simp at hActive
 
@@ -902,6 +1042,8 @@ end ChronoShieldProofs
 #print axioms ChronoShieldProofs.ecc_repetition_majority_zero_bit_error
 #print axioms ChronoShieldProofs.hqc_toy_block47_noise_budget
 #print axioms ChronoShieldProofs.overallParity_flipBitAt
+#print axioms ChronoShieldProofs.secdedSynBit72_flipBitAt
+#print axioms ChronoShieldProofs.distinctCols72_differ_on_some_bit
 #print axioms ChronoShieldProofs.secded_single_vs_double_distance
 #print axioms ChronoShieldProofs.lease_64b_exact_layout
 #print axioms ChronoShieldProofs.triple_math_survival_combiner
@@ -910,6 +1052,8 @@ end ChronoShieldProofs
 #print axioms ChronoShieldProofs.chronostop_blocks_hallucinated_early_exit
 #print axioms ChronoShieldProofs.chronostop_never_converges_below_qmin
 #print axioms ChronoShieldProofs.chronostop_instant_convergence_at_sweet_spot
+#print axioms ChronoShieldProofs.chronostop_pingpong_or_repeat_cuts_unresolved
 #print axioms ChronoShieldProofs.chronostop_stall_triggers_pivot_strategy
+#print axioms ChronoShieldProofs.chronostop_pivot_resets_stall_streak
 #print axioms ChronoShieldProofs.decideStop_active_implies_fuel_pos
 #print axioms ChronoShieldProofs.chronostop_step_strictly_decreases_lyapunov

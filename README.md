@@ -3,9 +3,9 @@
 **Mechanized Research Notes (`0001`–`0006`) on Sub-1-Bit Ternary Systems, Post-Quantum Ratchets, and Agent Security**
 
 **Author:** `pixned`  
-**Mechanized Verification:** `213` machine-checked public theorems across `9` self-contained **Lean 4 (`v4.37.1`)** modules (`0 sorry`, `0` user-defined axioms, `set_option autoImplicit false` on every file, `100%` `#print axioms` coverage, `0` external package dependencies)  
+**Mechanized Verification:** `217` machine-checked public theorems across `9` self-contained **Lean 4 (`v4.37.1`)** modules (`0 sorry`, `0` user-defined axioms, `set_option autoImplicit false` on every file, `100%` `#print axioms` coverage, `0` external package dependencies)  
 **Runnable Reference Harnesses:** Zero-dependency **Safe-Rust** ([`reference/tritguard_ref/`](reference/tritguard_ref/src/lib.rs), `#![forbid(unsafe_code)]`) + zero-malloc **ISO C11** ([`reference/vailpulse_c11/`](reference/vailpulse_c11/vailpulse_arena.c))  
-**Specification & Verifier Mutation Audit:** `28/28` (`100.00%`) planted pure-definition Lean 4 (`24/24` across all `9` modules, `0` theorem-statement mutations) + in-repo Safe-Rust (`4/4`) mutants killed ([`MUTATION_AUDIT.md`](MUTATION_AUDIT.md))  
+**Specification & Verifier Mutation Audit:** `32/32` (`100.00%`) planted pure-definition Lean 4 (`25/25` across all `9` modules, `0` theorem-statement mutations) + in-repo Safe-Rust (`7/7`) mutants killed ([`MUTATION_AUDIT.md`](MUTATION_AUDIT.md))  
 **License:** [**MIT License**](LICENSE) (all Lean 4 proofs, Safe-Rust/ISO-C11 reference code, and verification scripts) · [**CC BY 4.0**](LICENSE-DOCS) (research notes, tables, and figures)
 
 ---
@@ -20,7 +20,7 @@ flowchart LR
   N2 --> N3["0003 · CONCORD v1.1<br/>3-Channel Coincidence, Zero-I/Q<br/>& K-of-N Quorum Anti-Rollback"]
   N3 --> N4["0004 · CHRONOSTOP v1.1<br/>64 B Triple-Math (EC+LWE+QC),<br/>SECDED & Lyapunov Stop"]
   N2 --> N5["0005 · TRITSTREAM v1.1<br/>1-Trit Golay Cortex, D=1..3 PTQ<br/>& O_DIRECT Dual-NVMe MoE"]
-  N5 --> N6["0006 · VAILPULSE v1.0<br/>0.8730/0.9983 b/w Delta Wire,<br/>1:3:7 Framing & K_god<=20 ACT"]
+  N5 --> N6["0006 · VAILPULSE v1.1<br/>0.8757 b/w (1,5,9) Delta Wire,<br/>1:3:7 Framing & K_god<=20 ACT"]
 ```
 
 ---
@@ -29,12 +29,12 @@ flowchart LR
 
 | Note | Title & Full Paper (GFM) | arXiv Fields | Lean 4.37.1 Proof | Scope & Key Results |
 | :---: | :--- | :---: | :--- | :--- |
-| **`0001`** | [**VIGIL v2.2**](notes/0001-vigil-two-phase-authorization/README.md) | `cs.CR, cs.HC` | [`VigilProofs.lean`](lean/VigilProofs.lean) (`36` thms) | Plan-bound two-phase tactile authorization (T2P), P1363-DER bijection, Schmitt hysteresis contact filtering with >40 ms sample-dropout reset, 0 B/s hidden offscreen framebuffer isolation (54.66x delta ratio), and capability-gated integer runtime selection (76 total logits across 8 runtimes x 560 holdout tasks). |
-| **`0002`** | [**TRITGUARD v1.3**](notes/0002-tritguard-ternary-pq3-ratchet/README.md) | `cs.CR, cs.LG` | [`TritguardProofs.lean`](lean/TritguardProofs.lean) (`53` thms) | Zero-master-weight balanced-ternary memory pools (5 trits/byte, 10x), <1% Q8 integer boundary pinning, w = q*S + r PTQ backdoor guard (1,024/1,024 -> 0/1,024), bounded-weight ternary Module-LWE + PQ3 continuous ratcheting, 64 B hash-committed leases, 10^8-target tweaked margins, and best-effort safe-Rust Drop zeroization. |
+| **`0001`** | [**VIGIL v2.2**](notes/0001-vigil-two-phase-authorization/README.md) | `cs.CR, cs.HC` | [`VigilProofs.lean`](lean/VigilProofs.lean) (`36` thms) | Plan-bound two-phase tactile authorization (T2P), P1363-DER bijection, Schmitt hysteresis contact filtering with non-increasing timestamp state reset & >40 ms sample-dropout reset, 0 B/s hidden offscreen framebuffer isolation (54.66x delta ratio), and capability-gated integer runtime selection (76 total logits across 8 runtimes x 560 holdout tasks). |
+| **`0002`** | [**TRITGUARD v1.3**](notes/0002-tritguard-ternary-pq3-ratchet/README.md) | `cs.CR, cs.LG` | [`TritguardProofs.lean`](lean/TritguardProofs.lean) (`53` thms) | Zero-master-weight balanced-ternary memory pools (5 trits/byte, 10x), <1% Q8 integer boundary pinning, synthetic 64-weight Group64 PTQ remainder backdoor guard (antithetic unbiased boundary dithering: 1,024 -> 0 across 16..24 poisoned cells, 0/1,024 benign FPR), bounded-weight ternary Module-LWE + PQ3 ratcheting, 64 B hash-committed leases, 10^8-target tweaked margins, and best-effort safe-Rust Drop zeroization. |
 | **`0003`** | [**CONCORD v1.1**](notes/0003-concord-coincidence-quorum-wal/README.md) | `cs.CR, cs.DC` | [`ConcordProofs.lean`](lean/ConcordProofs.lean) (`23` thms) | Three-channel timing-cadence coincidence gating, staged 3-lane PQ3 ratchet recovery, 222 B zero-I/Q Hampel-MAD baseline-shift guard (mechanized via executable insertion sort), K-of-N witness-notarized dual-sync WAL anti-rollback, post-classical Tripwire cover condition, and 94.44% 20-input shared PQC witness compression. |
-| **`0004`** | [**CHRONOSTOP v1.1**](notes/0004-chronostop-triplemath-lyapunov/README.md) | `cs.CR, cs.AI` | [`ChronoShieldProofs.lean`](lean/ChronoShieldProofs.lean) (`37` thms) | 64-byte triple-mathematics post-quantum commitments (Elliptic Curve + Module-LWE + F_2[X]/(X^n-1) quasi-cyclic KEM; 136.3x smaller commitment anchor vs raw key+sig payloads), mechanized (72,64) SECDED 1-bit vs 2-bit parity separation, sunset-gated prior-art re-timestamping, and stepAgentLoop-coupled Lyapunov stopping (69.95% token savings). |
-| **`0005`** | [**TRITSTREAM v1.1**](notes/0005-tritstream-golay-odirect-moe/README.md) | `cs.LG, cs.AR, cs.CR` | [`TritstreamProofs.lean`](lean/TritstreamProofs.lean) (`18` thms) | Bifurcated L2-resident 1-trit QAT decision cortex (208,960 B, 0 floats, [12,6,6]_3 extended ternary Golay 289/440 self-healing + default-ON isochronous slack-scrubbing), D=1->2->3 zero-shot PTQ phase transition with L2-optimal scale dominance across 3.57B weights (0.9923 cosine), and safe-Rust 4096 B O_DIRECT dual-NVMe D=1 24.46B MoE streaming (40.02 tok/s). |
-| **`0006`** | [**VAILPULSE v1.0**](notes/0006-vailpulse-sub1bit-morse-coset/README.md) | `cs.DC, cs.IT, cs.LG` | [`VailpulseProofs.lean`](lean/VailpulseProofs.lean) (`14` thms) | 1-bit hybrid Vail-pulse & Pack5 lossless ternary delta transport (0.8730 b/w bit-packed [4.87x MXFP4, 5.15x NVFP4] and 0.9983 b/w byte-aligned [4.26x MXFP4, 4.51x NVFP4], SHA-256 bit-exact), Mersenne 1:3:7 zero-header framing + 1,232 B payload (1,280 B IPv6 MTU) Golay UDP FEC, 75.76% thermometer bus transition cut, and fuel-bounded K_god <= 20 recursive ACT. |
+| **`0004`** | [**CHRONOSTOP v1.1**](notes/0004-chronostop-triplemath-lyapunov/README.md) | `cs.CR, cs.AI` | [`ChronoShieldProofs.lean`](lean/ChronoShieldProofs.lean) (`41` thms) | 64-byte triple-mathematics post-quantum commitments (Elliptic Curve + Module-LWE + F_2[X]/(X^n-1) quasi-cyclic KEM; 136.3x smaller commitment anchor vs raw key+sig payloads), concrete 7-bit column (72,64) SECDED single-vs-double separation (i != j), sunset-gated prior-art re-timestamping, and unified 1-to-1 Lean/Safe-Rust Lyapunov stopping (69.95% savings across 4 synthetic canonical pathology traces). |
+| **`0005`** | [**TRITSTREAM v1.1**](notes/0005-tritstream-golay-odirect-moe/README.md) | `cs.LG, cs.AR, cs.CR` | [`TritstreamProofs.lean`](lean/TritstreamProofs.lean) (`18` thms) | Bifurcated L2-resident 1-trit QAT decision cortex (208,960 B, 0 floats, [12,6,6]_3 extended ternary Golay 289/440 self-healing + default-ON isochronous slack-scrubbing), D=1->2->3 zero-shot PTQ phase transition with L2-optimal scale dominance across 3.57B weights (0.9923 cosine), and safe-Rust 4096 B O_DIRECT dual-NVMe streaming (13.95 GB/s cold physical NAND peak; 40.02 tok/s D=1 24.46B MoE storage/router streaming). |
+| **`0006`** | [**VAILPULSE v1.1**](notes/0006-vailpulse-sub1bit-morse-coset/README.md) | `cs.DC, cs.IT, cs.LG` | [`VailpulseProofs.lean`](lean/VailpulseProofs.lean) (`14` thms) | 1-bit hybrid Vail-pulse & Pack5 lossless ternary delta transport (0.8757 b/w harness / 0.8749 b/w i.i.d. in sub-1-bit (1,5,9)-bit stream [4.85x MXFP4, 5.14x NVFP4, H_2=0.7942]; ~1.00 b/w optional (1,6,10)-bit byte-aligned, SHA-256 bit-exact), Mersenne 1:3:7 zero-header framing (89.00% -> 97.60% CRC-16 recovery) + 1,232 B payload (1,280 B IPv6 MTU) Golay UDP, 75.76% single-wire serial thermometer transition cut, and K_god <= 20 recursive ACT. |
 
 ---
 
@@ -43,7 +43,7 @@ flowchart LR
 | Lean 4.37.1 Module | Theorems | SHA-256 Prefix | Mathematical Scope |
 | :--- | :---: | :---: | :--- |
 | [`ThetaLiftProofs.lean`](lean/ThetaLiftProofs.lean) | `13` | `8b29e4f32c5f66bc...` | Exact float-free scale-6 integer Chebyshev-Theta lift orthogonality, Parseval conservation, 3-adic chained multiplicity, and 2x2 Sylvester positivity backing Note 0005 depth-D residual spectral analysis (13 public theorems). |
-| [`TernaryEccProofs.lean`](lean/TernaryEccProofs.lean) | `13` | `cc2c9a05e1753757...` | Balanced-ternary Dual-Rail stuck-fault detection, Paley A^2 = -I_6 matrix identity, mod-3 Hamming triangle inequality, and [12,6,6]_3 Golay d_min = 6, disjoint radius-2 balls, 3-trit non-aliasing & 289/440 syndrome partition (13 theorems). |
+| [`TernaryEccProofs.lean`](lean/TernaryEccProofs.lean) | `13` | `d93cbc474b1fb20d...` | Balanced-ternary Dual-Rail stuck-fault detection, Paley A^2 = -I_6 matrix identity, mod-3 Hamming triangle inequality, and [12,6,6]_3 Golay d_min = 6, disjoint radius-2 balls, 3-trit non-aliasing & 289/440 syndrome partition (13 theorems). |
 | [`JacobianProofs.lean`](lean/JacobianProofs.lean) | `6` | `2cd3dcba9dd945be...` | Formal multivariate polynomial AST (`Poly3`) with symbolic partial differentiators (`pderivX/Y/Z`) mechanically deriving all 9 Jacobian entries and proving det(J_F) = -2 + 3-to-1 ternary fiber recovery on L. Alpöge's 2026 3D polynomial map (6 theorems). |
 
 ---
@@ -51,10 +51,10 @@ flowchart LR
 ## Quick Verification from a Fresh `git clone` (`0` Third-Party Dependencies)
 
 ```bash
-# 1) Git-safe SHA-256 integrity, dynamic AST/axiom scan, Markdown links, OpSec hygiene, and Lean 4.37.1 kernel check (213 theorems):
+# 1) Git-safe SHA-256 integrity, dynamic AST/axiom scan, Markdown links, OpSec hygiene, and Lean 4.37.1 kernel check (217 theorems):
 python scripts/check_all.py
 
-# 2) Run all 28 pure-definition Lean 4 (24/24) + in-repo Safe-Rust (4/4) mutants:
+# 2) Run all 32 pure-definition Lean 4 (25/25) + in-repo Safe-Rust (7/7) mutants:
 python scripts/check_mutants.py
 
 # 3) Run the standalone Safe-Rust & ISO-C11 reference harnesses directly:
@@ -64,7 +64,7 @@ cc -std=c11 -O3 -Wall -Wextra -Werror reference/vailpulse_c11/vailpulse_arena.c 
 
 - [`reference/README.md`](reference/README.md) — Standalone Safe-Rust (`tritguard_ref`) and ISO-C11 (`vailpulse_c11`) reference implementations and test runners.
 - [`SOUNDNESS.md`](SOUNDNESS.md) — Granular map of *exact proved Lean statement vs. manuscript claim*, cryptographic/hardware assumptions, and explicit interface-lemma disclosures.
-- [`MUTATION_AUDIT.md`](MUTATION_AUDIT.md) — Automated pure-definition (`def`-only) Lean 4 + Safe-Rust mutation testing (`28/28` killed, with exact killing theorem/test per mutant).
+- [`MUTATION_AUDIT.md`](MUTATION_AUDIT.md) — Automated pure-definition (`def`-only) Lean 4 + Safe-Rust mutation testing (`32/32` killed, with exact killing theorem/test per mutant).
 - [`BENCHMARK_ENVIRONMENT.md`](BENCHMARK_ENVIRONMENT.md) — Concrete CPU/DRAM/NVMe/SoC hardware profiles, OS direct-I/O flags (`O_DIRECT` vs `fcntl(F_NOCACHE)` Unified Memory), and timing rules.
 - [`REQUIREMENTS.md`](REQUIREMENTS.md) — Exact compiler commits and reproducible offline environment notes.
 

@@ -62,7 +62,7 @@ def audit_lean_source(fname: str, src: str, expected_theorems: list[str]) -> lis
     banned_patterns = [
         (r"\bsorry\b", "sorry"),
         (r"\badmit\b", "admit"),
-        (r"^\s*axiom\b", "user-defined axiom"),
+        (r"\baxiom\b", "user-defined axiom"),
         (r"\bnative_decide\b", "native_decide"),
         (r"@\[extern\b", "@[extern]"),
         (r"@\[implemented_by\b", "@[implemented_by]"),
@@ -105,6 +105,7 @@ def verify_axiom_stdout(fname: str, raw_out: str, public_thms: list[str]) -> Non
 
 def main() -> None:
     allow_no_lean = "--allow-no-lean" in sys.argv
+    allow_any_lean_ver = "--allow-any-lean-version" in sys.argv
     manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
     lean_bin = os.environ.get("LEAN_EXE") or shutil.which("lean")
     if (not lean_bin or not Path(lean_bin).exists()) and not allow_no_lean:
@@ -113,6 +114,14 @@ def main() -> None:
             "Install Lean 4.37.1 / set LEAN_EXE for full kernel verification, "
             "or pass `--allow-no-lean` to run offline SHA-256 + AST + link + hygiene checks only."
         )
+    if lean_bin and Path(lean_bin).exists():
+        vproc = subprocess.run([str(lean_bin), "--version"], capture_output=True, text=True)
+        vout = (vproc.stdout + " " + vproc.stderr).strip()
+        if ("4.37.1" not in vout) and (not allow_any_lean_ver):
+            raise SystemExit(
+                f"Expected Lean 4.37.1 toolchain (`{manifest.get('lean_version')}`), got `{vout}`. "
+                "Pass `--allow-any-lean-version` to override."
+            )
     total_thms = 0
 
     lean_files_on_disk = sorted(p.name for p in LEAN_DIR.glob("*.lean"))

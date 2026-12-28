@@ -692,7 +692,7 @@ def runSchmitt (delta : Nat) : SchmittState → List SampleTriple → SchmittSta
   | st, s :: ss => runSchmitt delta (schmittStep delta st s) ss
 
 /-- Timestamp-guarded Schmitt update implementing Note 0001 Section 5's two stream hygiene rules:
-    (1) Non-increasing timestamps (`s.tMs <= tPrev`) are ignored without mutating state or clock.
+    (1) Non-increasing timestamps (`s.tMs <= tPrev`) clear `SchmittState` to `emptySchmitt` and discard the sample.
     (2) Sample gaps exceeding `maxGapMs` (`> 40 ms` dropout) reset `SchmittState` to `emptySchmitt` before step evaluation. -/
 def schmittTimedStep (delta maxGapMs : Nat) (lastSampleMs : Option Nat)
     (st : SchmittState) (s : SampleTriple) : Option Nat × SchmittState :=
@@ -700,7 +700,7 @@ def schmittTimedStep (delta maxGapMs : Nat) (lastSampleMs : Option Nat)
   | none => (some s.tMs, schmittStep delta st s)
   | some tPrev =>
       if s.tMs ≤ tPrev then
-        (some tPrev, st)
+        (some tPrev, emptySchmitt)
       else if maxGapMs < s.tMs - tPrev then
         (some s.tMs, schmittStep delta emptySchmitt s)
       else
@@ -709,7 +709,7 @@ def schmittTimedStep (delta maxGapMs : Nat) (lastSampleMs : Option Nat)
 theorem theorem2_nonincreasing_timestamp_ignored
     (delta maxGapMs tPrev : Nat) (st : SchmittState) (s : SampleTriple)
     (hNonInc : s.tMs ≤ tPrev) :
-    schmittTimedStep delta maxGapMs (some tPrev) st s = (some tPrev, st) := by
+    schmittTimedStep delta maxGapMs (some tPrev) st s = (some tPrev, emptySchmitt) := by
   unfold schmittTimedStep
   simp [hNonInc]
 

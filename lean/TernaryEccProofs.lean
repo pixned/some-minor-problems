@@ -12,7 +12,7 @@ set_option autoImplicit false
        - Bordered Paley symmetric matrix `A` satisfies `A^2 == -I_6 (mod 3)`.
        - Exhaustive Linearity (`encodeGolay12 (subVec6 m1 m2)`) & Minimum Hamming Distance `d_min = 6` across all
          `3^6 = 729` codewords.
-       - Triangle-Inequality Disjoint Radius-2 Decoding Balls (`golay12_disjoint_radius2_error_balls`):
+       - Triangle-Inequality Disjoint Radius-2 Decoding Balls (`golay12_disjoint_radius2_balls_and_triple_error_no_alias`):
          for all distinct messages `m1 != m2` and arbitrary error vectors `wt(e1) <= 2, wt(e2) <= 2`,
          `addVec12 (encodeGolay12 m1) e1 != addVec12 (encodeGolay12 m2) e2` (unique 1- and 2-trit self-healing!),
          and 3-trit bursts (`wt(e3) = 3`) never alias any `<= 2`-trit ball (`3 + 2 < 6`).

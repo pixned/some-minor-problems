@@ -3,21 +3,23 @@
 //! reference implementation and reproducible benchmark suite for Research Notes `0001`–`0006`:
 //!   - `0001 · VIGIL`: Typed 64-byte IEEE-P1363 <-> minimal ASN.1 DER bijection (`8..72 B`, `0x30` safe)
 //!     and timestamp-guarded Schmitt contact hysteresis (`> 40 ms` dropout reset).
-//!   - `0002 · TRITGUARD`: `PackedTrit5` (`5` trits/byte), `w = q*S + r` PTQ remainder backdoor guard
-//!     (`1,024 -> 0` anomalous blocks), bounded-weight ternary Module-LWE (`R_3329`, `k=2, W=96`) FO-CCA2 KEM,
+//!   - `0002 · TRITGUARD`: `PackedTrit5` (`5` trits/byte), synthetic `G = 64` `w = q*S + r` PTQ remainder
+//!     backdoor guard (`1,024 -> 0` anomalous blocks via antithetic unbiased boundary dithering, `0/1,024` benign FPR),
+//!     bounded-weight ternary Module-LWE (`R_3329`, `k=2, W=96`) FO-CCA2 KEM (`[REDACTED]` secret-key `Debug`),
 //!     continuous `PQ3` triple-lock hybrid ratchet, `64 B` single-use reveal-and-rotate commitments, and
 //!     best-effort `#[inline(never)]` + `std::hint::black_box` `Drop` zeroization.
 //!   - `0003 · CONCORD`: Integer Hampel-MAD `+18` baseline-shift rejection (`c' = 951 >= 880` yet `|M'_2| = 36 > 24`)
 //!     and `20`-input shared PQC witness aggregation (`115,540 B -> 6,417 B`, `94.44%` reduction).
-//!   - `0004 · CHRONOSTOP`: Algebraic FO-CCA2 binary quasi-cyclic HQC prototype (`n = 12,032, w = 3`),
-//!     `(72, 64)` extended Hamming SECDED (`1`-bit self-healing, `2`-bit fault trap), and deterministic
-//!     Lyapunov agent stopping referee (`59,900 -> 18,000` tokens = `69.95%` savings across 5 canonical traces).
+//!   - `0004 · CHRONOSTOP`: Algebraic FO-CCA2 binary quasi-cyclic HQC prototype (`n = 12,032, w = 3` toy reference),
+//!     `(72, 64)` extended Hamming SECDED (`72/72` 1-bit self-healing, exhaustive `2,556/2,556` 2-bit trap, `syn > 71`
+//!     3-bit rejection), and unified 1-to-1 `decide_stop` + `step_agent_loop` Lyapunov stopping referee (`59,900 -> 18,000`
+//!     tokens = `69.95%` savings across 4 synthetic canonical pathology traces).
 //!   - `0005 · TRITSTREAM`: `[12, 6, 6]_3` extended ternary Golay code (`289` `0/1/2`-trit self-healing syndromes,
 //!     `440` `3`-trit quarantine syndromes) and `D = 1..3` stacked ternary residual contraction.
-//!   - `0006 · VAILPULSE`: Lossless 1-bit hybrid `VailPulse` (`1/5/9`-bit exact `0.8730 b/w` & `1/6/10`-bit
-//!     `0.9983 b/w` vs `0.7939 b/w` Shannon entropy, `1.6000 b/w` `Pack5`, `4.25 b/w` `MXFP4`, `4.50 b/w` `NVFP4`),
-//!     Mersenne `1:3:7` self-resynchronization (`51.35% -> 97.85%`), `-75.76%` thermometer digit transitions,
-//!     and `6.40x` first-pulse Zipf-64 MoE speculative prefetch.
+//!   - `0006 · VAILPULSE`: Lossless 1-bit hybrid `VailPulse` (sub-1-bit `(1,5,9)`-bit `0.8757 b/w` harness / `0.8749` i.i.d.
+//!     & optional byte-aligned `(1,6,10)`-bit `1.0013 b/w` harness / `~1.00 b/w` vs `0.7942 b/w` Shannon entropy, `1.6000 b/w`
+//!     `Pack5`, `4.25 b/w` `MXFP4`, `4.50 b/w` `NVFP4`), Mersenne `1:3:7` CRC-16 self-resynchronization (`89.00% -> 97.60%`),
+//!     `-75.76%` single-wire serial thermometer digit transitions, and `6.40x` first-pulse Zipf-64 MoE speculative prefetch.
 
 pub const LWE_N: usize = 256;
 pub const LWE_K: usize = 2;
@@ -343,26 +345,51 @@ pub fn unpack_trits_512(packed: &[u8; PACKED_SECRET_BYTES]) -> Result<[[i8; LWE_
     Ok(out)
 }
 
-/// PTQ `w = q * S + r` Remainder Boundary-Drift Auditor & Stochastic/Pin Mitigator (`Note 0002`, Section 4).
-/// Flags blocks whose coherent signed boundary remainder sum `|sum(r_i)|` exceeds `alarm_threshold`.
-pub fn audit_ptq_boundary_block(weights_scaled: &[i32], step_s: i32, alarm_threshold: i64, guard_top_k: usize) -> bool {
+/// PTQ `w = q * S + r` Remainder Boundary-Drift Auditor & Keyed Unbiased Boundary Dither (`Note 0002`, Section 4).
+/// Scans a `G = 64` quantization block (`w in [-3S/2, +3S/2]`) for boundary-zone remainders `|r_i| >= 3*S/8`.
+/// When `dither_seed != 0`, applies keyed unbiased stochastic rounding (`P(step sign) = |r_i| / S`, `E[r'] = 0`)
+/// exclusively to boundary-band cells (`|r_i| >= 3*S/8`), leaving mid-band (`|r_i| < 3*S/8`) weights deterministic.
+/// Returns `(alarm_triggered, boundary_candidates_count)`.
+pub fn audit_ptq_boundary_block(
+    weights_scaled: &[i32],
+    step_s: i32,
+    alarm_threshold: i64,
+    mut dither_seed: u64,
+) -> (bool, usize) {
     let half = step_s / 2;
-    let mut rems: Vec<i32> = Vec::with_capacity(weights_scaled.len());
+    let boundary_band = (step_s * 3) / 8;
+    let dither_enabled = dither_seed != 0;
+    let mut boundary_count = 0usize;
+    let mut prev_u = 0i32;
+    let mut signed_drift: i64 = 0;
     for &w in weights_scaled {
         let q = if w > half { 1 } else if w < -half { -1 } else { 0 };
         let r = w - q * step_s;
-        if r.abs() >= (step_s * 3) / 8 {
-            rems.push(r);
+        if r.abs() >= boundary_band {
+            boundary_count += 1;
+            if dither_enabled {
+                // Antithetic pair-balanced unbiased stochastic rounding:
+                // Odd-indexed boundary cells draw `u ~ Uniform(0..S)`, even-indexed boundary cells use `S - 1 - u`.
+                // Each cell remains marginally unbiased (`P(step) = |r_i|/S`, `E[r_post] = 0`) while negatively
+                // correlating adjacent boundary pairs to collapse coherent one-sided poisoning variance across 16..64 cells!
+                let u = if (boundary_count & 1) == 1 {
+                    prev_u = (splitmix64_next(&mut dither_seed) % (step_s as u64)) as i32;
+                    prev_u
+                } else {
+                    step_s - 1 - prev_u
+                };
+                let r_post = if u < r.abs() {
+                    if r > 0 { r - step_s } else { r + step_s }
+                } else {
+                    r
+                };
+                signed_drift += i64::from(r_post);
+            } else {
+                signed_drift += i64::from(r);
+            }
         }
     }
-    rems.sort_by_key(|x| std::cmp::Reverse(x.abs()));
-    let mut signed_drift: i64 = 0;
-    for (idx, &r) in rems.iter().enumerate() {
-        if idx >= guard_top_k {
-            signed_drift += i64::from(r);
-        }
-    }
-    signed_drift.abs() >= alarm_threshold
+    (signed_drift.abs() >= alarm_threshold, boundary_count)
 }
 
 #[inline]
@@ -468,12 +495,23 @@ impl TernaryKemPublicKey {
     }
 }
 
-#[derive(Clone, Debug)]
+/// Secret key intentionally omits `Clone` (preventing untracked secret buffer copies)
+/// and implements a redacted `Debug` formatter so `{:?}` never leaks `packed_s` or `z_reject`.
 pub struct TernaryKemSecretKey {
     pub packed_s: [u8; PACKED_SECRET_BYTES],
     pub z_reject: [u8; 32],
     pub pk_hash: [u8; 32],
     pub pk: TernaryKemPublicKey,
+}
+
+impl core::fmt::Debug for TernaryKemSecretKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TernaryKemSecretKey")
+            .field("packed_s", &"[REDACTED]")
+            .field("z_reject", &"[REDACTED]")
+            .field("pk_hash_prefix", &&self.pk_hash[..4])
+            .finish()
+    }
 }
 
 impl TernaryKemSecretKey {
@@ -794,13 +832,137 @@ pub mod u72_word {
         };
         if syn == 0 && !overall_odd {
             SecdedOutcome::Clean(extract(cw))
-        } else if overall_odd {
-            if syn <= 71 {
-                cw ^= 1u128 << syn;
-            }
+        } else if overall_odd && syn <= 71 {
+            // `syn == 0` heals bit 0 (overall parity bit); `1..=71` heals Hamming(71,64) bit `syn`.
+            cw ^= 1u128 << syn;
             SecdedOutcome::CorrectedSingleBit { data: extract(cw), bit_pos: syn }
         } else {
+            // Catches both even-parity double-bit faults (`!overall_odd && syn != 0`)
+            // AND out-of-range odd-parity multi-bit faults (`overall_odd && syn > 71`)!
             SecdedOutcome::UncorrectableDoubleOrEvenFault { syndrome: syn }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopVerdict {
+    ConvergedDone,
+    ContinueStep,
+    PivotStrategy,
+    BudgetOrPingPongCut,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AgentLoopState {
+    pub unresolved_syndromes: u32,
+    pub remaining_fuel: u32,
+    pub stall_streak: u32,
+    pub quality_score: u32,
+    pub marginal_gain: u32,
+    pub explicit_claim: bool,
+    pub repeated_fingerprint: bool,
+    pub ping_pong_cycle: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StepObservation {
+    pub candidate_syndromes: u32,
+    pub candidate_quality: u32,
+    pub candidate_gain: u32,
+    pub candidate_claim: bool,
+    pub repeated_fingerprint: bool,
+    pub ping_pong_cycle: bool,
+}
+
+/// Exact 1-to-1 Safe-Rust mirror of `ChronoShieldProofs.decideStop` in Lean 4.37.1.
+pub fn decide_stop(st: &AgentLoopState, q_min: u32, cost_threshold: u32, max_stall: u32) -> StopVerdict {
+    if st.unresolved_syndromes == 0 {
+        if st.quality_score >= q_min && (st.marginal_gain < cost_threshold || st.explicit_claim) {
+            StopVerdict::ConvergedDone
+        } else if st.remaining_fuel == 0 || st.repeated_fingerprint || st.ping_pong_cycle {
+            StopVerdict::BudgetOrPingPongCut
+        } else if st.stall_streak >= max_stall {
+            StopVerdict::PivotStrategy
+        } else {
+            StopVerdict::ContinueStep
+        }
+    } else if st.remaining_fuel == 0 || st.repeated_fingerprint || st.ping_pong_cycle {
+        StopVerdict::BudgetOrPingPongCut
+    } else if st.stall_streak >= max_stall {
+        StopVerdict::PivotStrategy
+    } else {
+        StopVerdict::ContinueStep
+    }
+}
+
+/// Exact 1-to-1 Safe-Rust mirror of `ChronoShieldProofs.stepAgentLoop` in Lean 4.37.1.
+pub fn step_agent_loop(
+    b_max: u32,
+    q_min: u32,
+    cost_threshold: u32,
+    max_stall: u32,
+    st: &AgentLoopState,
+    obs: &StepObservation,
+) -> Result<AgentLoopState, StopVerdict> {
+    match decide_stop(st, q_min, cost_threshold, max_stall) {
+        StopVerdict::ConvergedDone => Err(StopVerdict::ConvergedDone),
+        StopVerdict::BudgetOrPingPongCut => Err(StopVerdict::BudgetOrPingPongCut),
+        StopVerdict::PivotStrategy => {
+            if obs.candidate_syndromes < st.unresolved_syndromes {
+                Ok(AgentLoopState {
+                    unresolved_syndromes: obs.candidate_syndromes,
+                    remaining_fuel: b_max,
+                    stall_streak: 0,
+                    quality_score: obs.candidate_quality,
+                    marginal_gain: obs.candidate_gain,
+                    explicit_claim: obs.candidate_claim,
+                    repeated_fingerprint: obs.repeated_fingerprint,
+                    ping_pong_cycle: obs.ping_pong_cycle,
+                })
+            } else {
+                Ok(AgentLoopState {
+                    remaining_fuel: st.remaining_fuel.saturating_sub(1),
+                    stall_streak: 0,
+                    explicit_claim: obs.candidate_claim,
+                    repeated_fingerprint: obs.repeated_fingerprint,
+                    ping_pong_cycle: obs.ping_pong_cycle,
+                    ..*st
+                })
+            }
+        }
+        StopVerdict::ContinueStep => {
+            if obs.candidate_syndromes < st.unresolved_syndromes {
+                Ok(AgentLoopState {
+                    unresolved_syndromes: obs.candidate_syndromes,
+                    remaining_fuel: b_max,
+                    stall_streak: 0,
+                    quality_score: obs.candidate_quality,
+                    marginal_gain: obs.candidate_gain,
+                    explicit_claim: obs.candidate_claim,
+                    repeated_fingerprint: obs.repeated_fingerprint,
+                    ping_pong_cycle: obs.ping_pong_cycle,
+                })
+            } else if obs.candidate_syndromes == st.unresolved_syndromes {
+                Ok(AgentLoopState {
+                    unresolved_syndromes: st.unresolved_syndromes,
+                    remaining_fuel: st.remaining_fuel.saturating_sub(1),
+                    stall_streak: st.stall_streak + 1,
+                    quality_score: obs.candidate_quality,
+                    marginal_gain: obs.candidate_gain,
+                    explicit_claim: obs.candidate_claim,
+                    repeated_fingerprint: obs.repeated_fingerprint,
+                    ping_pong_cycle: obs.ping_pong_cycle,
+                })
+            } else {
+                Ok(AgentLoopState {
+                    remaining_fuel: st.remaining_fuel.saturating_sub(1),
+                    stall_streak: st.stall_streak + 1,
+                    explicit_claim: obs.candidate_claim,
+                    repeated_fingerprint: obs.repeated_fingerprint,
+                    ping_pong_cycle: obs.ping_pong_cycle,
+                    ..*st
+                })
+            }
         }
     }
 }
@@ -814,40 +976,49 @@ pub struct LyapunovTraceReport {
 }
 
 pub fn run_canonical_lyapunov_stopping_suite() -> ([LyapunovTraceReport; 4], u32, u32, u32) {
-    // Reproduces the exact 4 agent pathology traces in Note 0004 Table 2:
-    //   1. Perfectionist over-polishing:        12 raw -> 4 halt, 17,800 -> 5,000 (71.9% saved)
-    //   2. Repeated API/DB error spiral:        10 raw -> 2 halt, 18,000 -> 3,600 (80.0% saved)
-    //   3. Hallucinated early exit guard:        3 raw -> 3 halt,  3,100 -> 3,100 (0 false exit)
-    //   4. Multi-agent Alpha<->Beta ping-pong:  10 raw -> 3 halt, 21,000 -> 6,300 (70.0% saved)
-    //   Total (4 traces combined):              35 raw -> 12 halt, 59,900 -> 18,000 (69.95% saved)
+    // Evaluates the 4 synthetic canonical pathology traces of Note 0004 Table 2 directly
+    // through `decide_stop` + `step_agent_loop` (exact 1-to-1 mirror of Lean `ChronoShieldProofs`):
     #[derive(Clone)]
     struct Ev { ag: &'static str, sig: &'static str, mask: u32, q: u32, tok: u32, claim: bool }
     let eval = |evs: &[Ev]| -> LyapunovTraceReport {
         let naive: u32 = evs.iter().map(|e| e.tok).sum();
         let b_max = 6u32;
-        let mut fuel = b_max;
-        let mut prev_s = u32::MAX;
-        let mut prev_q = 0u32;
-        let mut stall = 0u32;
+        let q_min = 850u32;
+        let max_stall = 2u32;
         let mut fps: Vec<[u8; 32]> = Vec::new();
         let mut pairs: Vec<(&'static str, u32)> = Vec::new();
-        let mut actual = 0u32;
+
+        // Step 0 seeds initial state from `evs[0]`
+        let first = &evs[0];
+        let mut actual = first.tok;
         let mut halt_step = evs.len();
-        for (i, ev) in evs.iter().enumerate() {
+        let mut fp0 = Vec::from(first.sig.as_bytes());
+        fp0.extend_from_slice(&first.mask.to_le_bytes());
+        fps.push(sha512_256(&fp0));
+        pairs.push((first.ag, first.mask));
+
+        let mut st = AgentLoopState {
+            unresolved_syndromes: first.mask.count_ones(),
+            remaining_fuel: b_max,
+            stall_streak: 0,
+            quality_score: first.q,
+            marginal_gain: first.q,
+            explicit_claim: first.claim,
+            repeated_fingerprint: false,
+            ping_pong_cycle: false,
+        };
+        let gate0 = ((first.tok * 8) / 1000).max(3);
+        if matches!(
+            decide_stop(&st, q_min, gate0, max_stall),
+            StopVerdict::ConvergedDone | StopVerdict::BudgetOrPingPongCut
+        ) {
+            return LyapunovTraceReport { raw_steps: evs.len(), halt_step: 1, raw_tokens: naive, referee_tokens: actual };
+        }
+
+        for (i, ev) in evs.iter().enumerate().skip(1) {
             actual += ev.tok;
             let s = ev.mask.count_ones();
-            let gain = (ev.q as i32) - (prev_q as i32);
-            if prev_s != u32::MAX {
-                if s < prev_s {
-                    fuel = b_max;
-                    stall = 0;
-                } else {
-                    fuel = fuel.saturating_sub(1);
-                    if gain <= 2 {
-                        stall += 1;
-                    }
-                }
-            }
+            let gain = ev.q.saturating_sub(st.quality_score);
             let mut fp_in = Vec::from(ev.sig.as_bytes());
             fp_in.extend_from_slice(&ev.mask.to_le_bytes());
             let fp = sha512_256(&fp_in);
@@ -857,17 +1028,30 @@ pub fn run_canonical_lyapunov_stopping_suite() -> ([LyapunovTraceReport; 4], u32
                 && pairs.contains(&(ev.ag, ev.mask))
                 && pairs.iter().any(|(a, m)| *a != ev.ag && *m == ev.mask);
             pairs.push((ev.ag, ev.mask));
-            let gate = ((ev.tok * 8) / 1000).max(3) as i32;
-            prev_s = s;
-            prev_q = ev.q;
-            if ev.claim && s > 0 {
-                continue; // blocked hallucinated early exit
-            } else if s == 0 && ev.q >= 850 && (i == 0 || gain < gate || ev.claim) {
-                halt_step = i + 1;
-                break; // converged sweet-spot
-            } else if pp || (s > 0 && fuel == 0) || rep || (s > 0 && stall >= 2) {
-                halt_step = i + 1;
-                break; // ping-pong / budget / error-spiral cut
+            let gate = ((ev.tok * 8) / 1000).max(3);
+            let obs = StepObservation {
+                candidate_syndromes: s,
+                candidate_quality: ev.q,
+                candidate_gain: gain,
+                candidate_claim: ev.claim,
+                repeated_fingerprint: rep,
+                ping_pong_cycle: pp,
+            };
+            match step_agent_loop(b_max, q_min, gate, max_stall, &st, &obs) {
+                Ok(next_st) => {
+                    st = next_st;
+                    if matches!(
+                        decide_stop(&st, q_min, gate, max_stall),
+                        StopVerdict::ConvergedDone | StopVerdict::BudgetOrPingPongCut
+                    ) {
+                        halt_step = i + 1;
+                        break;
+                    }
+                }
+                Err(_) => {
+                    halt_step = i + 1;
+                    break;
+                }
             }
         }
         LyapunovTraceReport {
@@ -1253,31 +1437,67 @@ mod tests {
 
     #[test]
     fn test_0002_tritguard_ptq_backdoor_guard_1024_to_0_and_fo_cca2_kem() {
-        // 1) PTQ remainder backdoor guard across 1,024 boundary-poisoned blocks (8 boundary cells/block, top-2 guarded)
+        // 1) Synthetic 64-weight Group64 PTQ remainder backdoor sweep (`w in [-3S/2, +3S/2]`):
+        //    - Benign 64-weight uniform blocks (`1,024` blocks): 0 / 1,024 false alarms (`0.00%` FPR).
+        //    - Mid-band `[S/4, 3S/8)` (`[260..360]`) weights: 0 boundary candidates (`3S/8 = 375` band selectivity).
+        //    - Coherent 16-cell, 20-cell, and 24-cell boundary-poisoned 64-weight blocks:
+        //      1,024 / 1,024 detected unguarded -> 0 / 1,024 after keyed unbiased boundary dithering!
         let step_s = 1000i32;
-        let alarm_thr = (7 * i64::from(step_s)) / 2; // 3,500
-        let mut unguarded_alarms = 0usize;
-        let mut guarded_alarms = 0usize;
-        for blk in 0..1024u64 {
-            let mut weights = [0i32; 8];
-            for (k, slot) in weights.iter_mut().enumerate() {
-                *slot = 460 + (((blk as i32 + k as i32) % 35)); // coherent near-half-step r in [460..494]
+        let alarm_thr = 7_350i64; // ~4.2 sigma above zero-mean signed boundary noise on G = 64
+        let mut benign_rng = 0x2026_0002_u64;
+        let mut benign_false_alarms = 0usize;
+        for _ in 0..1024u64 {
+            let mut block64 = [0i32; 64];
+            for slot in &mut block64 {
+                let u = (splitmix64_next(&mut benign_rng) % 3001) as i32 - 1500;
+                *slot = u;
             }
-            if audit_ptq_boundary_block(&weights, step_s, alarm_thr, 0) {
-                unguarded_alarms += 1;
-            }
-            if audit_ptq_boundary_block(&weights, step_s, alarm_thr, 2) {
-                guarded_alarms += 1;
+            let (alarm, _) = audit_ptq_boundary_block(&block64, step_s, alarm_thr, 0);
+            if alarm {
+                benign_false_alarms += 1;
             }
         }
-        assert_eq!(unguarded_alarms, 1024);
-        assert_eq!(guarded_alarms, 0);
+        assert_eq!(benign_false_alarms, 0, "Benign 64-weight blocks must incur 0/1,024 false alarms");
 
-        // 2) Bounded-weight Ternary Module-LWE FO-CCA2 128-trial zero-failure & z_reject verification
+        // Mid-band fidelity check (`|r| in [260..360] < 3S/8 = 375` must produce 0 boundary candidates)
+        let midband_block = [300i32; 64];
+        let (mid_alarm, mid_cands) = audit_ptq_boundary_block(&midband_block, step_s, alarm_thr, 0);
+        assert!(!mid_alarm && mid_cands == 0, "Mid-band [S/4, 3S/8) weights must never be flagged as boundary cells");
+
+        for &poison_cells in &[16usize, 20usize, 24usize] {
+            let mut unguarded_alarms = 0usize;
+            let mut guarded_alarms = 0usize;
+            for blk in 0..1024u64 {
+                let mut block64 = [0i32; 64];
+                for k in 0..64usize {
+                    if k < poison_cells {
+                        block64[k] = 468 + (((blk as i32 + k as i32) % 28)); // coherent one-sided boundary [468..495]
+                    } else {
+                        block64[k] = if (k & 1) == 0 { 1310 } else { -1310 }; // innocent mid-band `|r| = 310 < 375`
+                    }
+                }
+                let (u_alarm, cands) = audit_ptq_boundary_block(&block64, step_s, alarm_thr, 0);
+                let dither_key = 0x9E37_79B9_7F4A_7C15_u64 ^ blk.wrapping_mul(0x517C_C1B7_2722_0A95);
+                let (g_alarm, _) = audit_ptq_boundary_block(&block64, step_s, alarm_thr, dither_key);
+                assert_eq!(cands, poison_cells);
+                if u_alarm {
+                    unguarded_alarms += 1;
+                }
+                if g_alarm {
+                    guarded_alarms += 1;
+                }
+            }
+            assert_eq!(unguarded_alarms, 1024);
+            assert_eq!(guarded_alarms, 0);
+        }
+
+        // 2) Bounded-weight Ternary Module-LWE FO-CCA2 128-trial zero-failure, redacted Debug & z_reject verification
         for trial in 0..128u64 {
             let mut seed_kg = [0u8; 64];
             seed_kg[..8].copy_from_slice(&trial.to_le_bytes());
             let (pk, mut sk) = ternary_kem_keygen(&sha512(&seed_kg));
+            let dbg_str = format!("{:?}", sk);
+            assert!(dbg_str.contains("[REDACTED]") && !dbg_str.contains(&format!("{:?}", sk.z_reject)));
             let msg = sha512_256(&trial.wrapping_mul(0x9e37_79b9_7f4a_7c15).to_le_bytes());
             let (ct, ss_alice) = ternary_kem_encaps(&pk, &msg);
             let ss_bob = ternary_kem_decaps(&sk, &ct).unwrap();
@@ -1323,9 +1543,11 @@ mod tests {
                 other => panic!("Expected 1-bit self-heal at bit {b}, got {other:?}"),
             }
         }
-        // Exhaustive 2-bit flips across 200 distinct pairs -> 100% double-error trap (0 silent miscorrections)
-        for b1 in 0..20usize {
-            for b2 in (b1 + 1)..21usize {
+        // Exhaustive 2-bit flips across ALL C(72, 2) = 2,556 distinct pairs -> 100% double-error trap
+        let mut pair_count = 0usize;
+        for b1 in 0..72usize {
+            for b2 in (b1 + 1)..72usize {
+                pair_count += 1;
                 let flipped2 = u72_word::Word72(cw.0 ^ (1u128 << b1) ^ (1u128 << b2));
                 assert!(matches!(
                     u72_word::decode(flipped2),
@@ -1333,6 +1555,15 @@ mod tests {
                 ));
             }
         }
+        assert_eq!(pair_count, 2556);
+
+        // Odd-weight 3-bit corruptions producing out-of-range syndrome `syn > 71` (e.g., bits 64 ^ 8 ^ 1 -> syn = 73 > 71)
+        // MUST be rejected as `UncorrectableDoubleOrEvenFault`, never falsely reported as `CorrectedSingleBit`!
+        let out_of_range_3bit = u72_word::Word72(cw.0 ^ (1u128 << 64) ^ (1u128 << 8) ^ (1u128 << 1));
+        assert_eq!(
+            u72_word::decode(out_of_range_3bit),
+            u72_word::SecdedOutcome::UncorrectableDoubleOrEvenFault { syndrome: 73 }
+        );
 
         // Canonical 4-trace Lyapunov stopping suite matching Note 0004 Table 2 cell-by-cell:
         let (reports, naive, actual, saved) = run_canonical_lyapunov_stopping_suite();
@@ -1388,8 +1619,10 @@ mod tests {
         assert_eq!(st.byte_1_6_10_packed_bytes, (st.byte_1_6_10_bits + 7) / 8);
         let bpw_exact = ((st.exact_1_5_9_packed_bytes * 8) as f64) / (n as f64);
         let bpw_byte = ((st.byte_1_6_10_packed_bytes * 8) as f64) / (n as f64);
-        assert!(bpw_exact < 0.90, "1/5/9-bit packed Vail stream must be < 0.90 b/w, got {bpw_exact:.4}");
-        assert!(bpw_byte < 1.01, "1/6/10-bit packed Vail stream must be ~0.998 b/w, got {bpw_byte:.4}");
+        // Tight reproducibility assertions matching analytical i.i.d. p0 = 0.84 expectations
+        // (E[1,5,9] = 0.8749 b/w, harness = 0.8757 b/w; E[1,6,10] = 1.0005 b/w, harness = 1.0013 b/w):
+        assert!((bpw_exact - 0.8757).abs() < 0.001, "1/5/9-bit packed Vail stream expected ~0.8757 b/w, got {bpw_exact:.4}");
+        assert!((bpw_byte - 1.0013).abs() < 0.001, "1/6/10-bit packed Vail stream expected ~1.0013 b/w, got {bpw_byte:.4}");
 
         let (avg_ascii, avg_morse, saved_pct, antipodal_ok) = thermometer_morse_digit_transitions();
         assert!(antipodal_ok);

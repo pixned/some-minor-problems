@@ -7,9 +7,9 @@ set_option autoImplicit false
     1. Irrationality of `log_2(3)` (`3^q != 2^p` for `p >= 1`) and consecutive rational convergents `8/5` and `19/12`.
     2. Four-Operation Scale-Multiplicity Conservation (`3^(-d) * 3^d = 1`, `(-d) + (+d) = 0`).
     3. Universal Geometric Residual Error Contraction across Stacked Ternary Planes (`D = 1, 2, 3`)
-       PLUS Empirical Per-Group L2-Optimal Scale Dominance (`l2_optimal_group_scale_dominates_analytical_scale`),
+       PLUS Single-Plane Per-Group L2-Optimal Scale Dominance (`l2_optimal_group_scale_dominates_analytical_scale`),
        proving that selecting the L2-minimizing finite-precision per-group scale over any candidate grid containing
-       the analytical scale `s_fixed` guarantees total squared group error `<=` the analytical `M / 3^D` bound!
+       the analytical scale `s_fixed` guarantees `groupSqError <= groupSqError(s_fixed)`!
     4. Multi-Plane Zero-Multiplication Bilinear Equivalence & Non-Finite (`NaN/Inf`) Zero-Trit Quarantine.
     5. Safe `#![forbid(unsafe_code)]` 4096-Byte `O_DIRECT` Virtual-Page Alignment (`safePageAlignOffset`),
        Dual-NVMe Stripe Bijection, Double-Buffered `Ring-Slot` Overlap Savings, and Non-Tautological Isochronous

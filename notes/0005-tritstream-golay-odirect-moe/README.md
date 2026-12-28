@@ -88,26 +88,26 @@ When the $1$-trit decision cortex routes an intent to deep generation or multi-e
 
 ## 5. Empirical Evaluation
 
-**Table 1 — Controlled `TRITSTREAM` base-$3$ streaming ablation across Workstation 1 (Linux `x86_64`, dual PCIe 5.0 NVMe `O_DIRECT`, $2.00 \text{GiB}$ / $10.91\text{B}$ trits, $16\times 64$ Top-$16$), Workstation 2 (macOS `arm64`, $512 \text{MiB}$ / $2.77\text{B}$ trits, $16\times 32$ Top-$8$; $^*$on macOS, `F_NOCACHE` over a $512 \text{MiB}$ pool measures Apple Unified-Memory / SLC fabric throughput rather than cold NAND flash media), and Workstation 3 (Windows `x86_64` `NO_BUFFERING`, $512 \text{MiB}$, $16\times 32$ Top-$8$).**
+**Table 1 — Controlled `TRITSTREAM` base-$3$ streaming ablation across Workstation 1 (Linux `x86_64`, dual PCIe 5.0 NVMe `O_DIRECT`, $2.00 \text{GiB}$ / $10.91\text{B}$ trits, $16\times 64$ Top-$16$), Workstation 2 (macOS `arm64`, $512 \text{MiB}$ / $2.77\text{B}$ trits, $16\times 32$ Top-$8$; $^*$on macOS, `F_NOCACHE` over a $512 \text{MiB}$ pool measures Apple Unified-Memory / SLC fabric throughput rather than cold NAND flash), and Workstation 3 (Windows `x86_64` `NO_BUFFERING` over external USB-C 3.2 Gen $2\times 2$ $20 \text{Gb/s}$ NVMe SSD$^{**}$, $512 \text{MiB}$, $16\times 32$ Top-$8$). *Phys. GB/s* measures actual bytes transferred per second ($\text{Stream/Tok}\times\text{Tok/s}$); *Eff. GB/s* measures logical uncached-model equivalent bandwidth ($\text{Base Stream/Tok}\times\text{Tok/s}$).**
 
-| Host | Arm | Stream/Tok | Eff. GB/s | Tok/s | Checksum |
+| Host | Arm | Stream/Tok | Phys. GB/s | Eff. GB/s | Tok/s | Checksum |
+| --- | --- | --- | --- | --- | --- | --- |
+| W1 Linux | 1. 1$\times$NVMe Cold | $544.0 \text{MiB}$ | $9.516$ | $9.516$ | $16.68$ | $109486$ |
+| W1 Linux | 2. 2$\times$NVMe Stripe | $544.0 \text{MiB}$ | $\mathbf{13.949}$ | $13.949$ | $24.45$ | $109486$ |
+| W1 Linux | 3. Ring + $50\%$ Dial | $528.0 \text{MiB}$ | $15.004$ | $15.457$ | $27.10$ | $162230$ |
+| W1 Linux | 4. Full 5-Module | $\mathbf{235.8 \text{MiB}}$ | $7.479$ | $\mathbf{17.256}$ | $\mathbf{30.25}$ | $37554$ |
+| W2 `arm64` | 1. Unified Fabric$^*$ | $144.0 \text{MiB}$ | $30.863$ | $30.863$ | $204.40$ | $165189$ |
+| W2 `arm64` | 4. Full 5-Module$^*$ | $\mathbf{56.5 \text{MiB}}$ | $15.563$ | $\mathbf{39.665}$ | $\mathbf{262.69}$ | $\mathbf{11826}$ |
+| W3 Win11 | 1. No-Buf Cold$^{**}$ | $144.0 \text{MiB}$ | $1.136$ | $1.136$ | $7.52$ | $165189$ |
+| W3 Win11 | 4. Full 5-Module$^{**}$ | $\mathbf{56.5 \text{MiB}}$ | $1.257$ | $\mathbf{3.202}$ | $\mathbf{21.21}$ | $\mathbf{11826}$ |
+
+**Table 2 — Live dual-PCIe-5.0-NVMe `O_DIRECT` $D=1$ Mono-Trit storage/router streaming benchmark on a converted pretrained `30B-A3B`-class $128$-expert sparse MoE ($24\times 128 = 3{,}072$ routed experts, $24.46\times 10^9$ expert weights, $5.344 \text{GiB}$ $D=1$ stripes vs. $45.56 \text{GiB}$ `FP16`) driven by its pretrained $2304\to 128$ neural routers (Top-$8$; separates physical NVMe DMA *Phys. GB/s* from logical $342 \text{MiB/tok}$-equivalent *Eff. GB/s*, and tests storage/router dynamics rather than zero-shot $D=1$ text generation, which requires $D=3$ $16.03 \text{GiB}$ or QAT per Table 3).**
+
+| Real $24.46\text{B}$ MoE Arm | NVMe/Tok | LRU Hit | Phys. GB/s | Eff. GB/s | Tok/s |
 | --- | --- | --- | --- | --- | --- |
-| W1 Linux | 1. 1$\times$NVMe Cold | $544.0 \text{MiB}$ | $9.516$ | $16.68$ | $109486$ |
-| W1 Linux | 2. 2$\times$NVMe Stripe | $544.0 \text{MiB}$ | $13.949$ | $24.45$ | $109486$ |
-| W1 Linux | 3. Ring + $50\%$ Dial | $528.0 \text{MiB}$ | $15.457$ | $27.10$ | $162230$ |
-| W1 Linux | 4. Full 5-Module | $\mathbf{235.8 \text{MiB}}$ | $\mathbf{17.256}$ | $\mathbf{30.25}$ | $37554$ |
-| W2 `arm64` | 1. Unified Fabric$^*$ | $144.0 \text{MiB}$ | $30.863$ | $204.40$ | $165189$ |
-| W2 `arm64` | 4. Full 5-Module$^*$ | $\mathbf{56.5 \text{MiB}}$ | $\mathbf{39.665}$ | $\mathbf{262.69}$ | $\mathbf{11826}$ |
-| W3 Win11 | 1. No-Buf Cold | $144.0 \text{MiB}$ | $1.136$ | $7.52$ | $165189$ |
-| W3 Win11 | 4. Full 5-Module | $\mathbf{56.5 \text{MiB}}$ | $\mathbf{3.202}$ | $\mathbf{21.21}$ | $\mathbf{11826}$ |
-
-**Table 2 — Live dual-PCIe-5.0-NVMe `O_DIRECT` $D=1$ Mono-Trit storage/router streaming benchmark on a converted pretrained `30B-A3B`-class $128$-expert sparse MoE ($24\times 128 = 3{,}072$ routed experts, $24.46\times 10^9$ expert weights, $5.344 \text{GiB}$ $D=1$ stripes vs. $45.56 \text{GiB}$ `FP16`) driven by its pretrained $2304\to 128$ neural routers (Top-$8$; measures storage DMA + router cache hit dynamics rather than zero-shot $D=1$ text generation, which requires $D=3$ $16.03 \text{GiB}$ or QAT per Table 3).**
-
-| Real $24.46\text{B}$ MoE Arm | NVMe/Tok | LRU Hit | Eff. GB/s | Tok/s |
-| --- | --- | --- | --- | --- |
-| 1. Cold Dual-NVMe (`0` LRU) | $342.00 \text{MiB}$ | $0.00\%$ | $7.826$ | $21.82$ |
-| 2. `Ring-Slot` Compute$\parallel$DMA | $342.00 \text{MiB}$ | $0.00\%$ | $11.977$ | $33.40$ |
-| 3. Full 5-Module ($32/128$ LRU) | $\mathbf{135.38 \text{MiB}}$ | $\mathbf{60.42\%}$ | $\mathbf{14.352}$ | $\mathbf{40.02}$ |
+| 1. Cold Dual-NVMe (`0` LRU) | $342.00 \text{MiB}$ | $0.00\%$ | $7.826$ | $7.826$ | $21.82$ |
+| 2. `Ring-Slot` Compute$\parallel$DMA | $342.00 \text{MiB}$ | $0.00\%$ | $\mathbf{11.977}$ | $11.977$ | $33.40$ |
+| 3. Full 5-Module ($32/128$ LRU) | $\mathbf{135.38 \text{MiB}}$ | $\mathbf{60.42\%}$ | $5.681$ | $\mathbf{14.352}$ | $\mathbf{40.02}$ |
 
 **Table 3 — Zero-shot post-training ternary phase transition across all $32$ layers ($3{,}569{,}090{,}560$ block weights) of a pretrained $4.2\text{B}$ $3{:}1$ Gated-DeltaNet + GQA model (CPU-only generation, $0$ QAT epochs).**
 
@@ -119,7 +119,7 @@ When the $1$-trit decision cortex routes an intent to deep generation or multi-e
 
 **1. Decision cortex QAT, Golay resilience, and isochronous slack-scrubbing.** Across the $12$-rung curriculum ($181{,}376$ training rows, $39{,}578$ epochs, $29 \text{MiB}$ peak accelerator memory), pure $1$-trit QAT ($208{,}960 \text{B}$, $10.00\times$ smaller than `FP16`, $0$ floats) reached $95.42\%$ validation mode accuracy and $94.31\%$ unseen holdout mode ($94.03\%$ action, $95.28\%$ safety) accuracy, outperforming the $2.09 \text{MB}$ `FP16` baseline ($93.33\%$ mode, $93.47\%$ action) with bit-identical `SHA-256` logit digests across Linux `x86_64`, macOS `arm64`, and Windows `x86_64`. Under $[12,6,6]_3$ Golay protection, injecting $348{,}160$ simultaneous $2$-trit corruptions across $1.04\text{M}$ trits healed $100\%$ of blocks in $O(1)$ lookup with zero accuracy loss, while $3$-trit storm injection triggered $100\%$ $[0{:}0]$ wheel quarantine ($0/1{,}760$ silent misdecodes), retaining $92.50\%$ mode and $94.72\%$ safety accuracy. Inside a $400 \mu\text{s}$ isochronous envelope, active Golay slack-scrubbing reduced valid-versus-invalid timing leakage from $64.69$ to $0.10 \mu\text{s}$ ($99.84\%$) on `arm64` while completing $6{,}532$ free RAM scrubs ($20.76\to 0.67 \mu\text{s}$, $96.77\%$ reduction, $18{,}755$ free scrubs on `x86_64`).
 
-**2. Controlled cross-platform `O_DIRECT` streaming.** Table 1 isolates each streaming module. On Workstation 1 (two distinct PCIe 5.0 $4 \text{TB}$ NVMe drives under Linux `O_DIRECT`), striping lifted raw cold DMA throughput by $+46.6\%$ ($9.516\to 13.949 \text{GB/s}$), `Ring-Slot` overlap plus $50\%$ trunk pinning reached $15.457 \text{GB/s}$, and the full $5$-module engine ($53.96\%$ Zipf cache hit rate) cut NVMe traffic by $56.7\%$ ($544.0\to 235.8 \text{MiB/tok}$), reaching $17.256 \text{GB/s}$ effective bandwidth and $30.25 \text{tok/s}$. On Workstation 2 (`arm64`) and Workstation 3 (Windows `FILE_FLAG_NO_BUFFERING`), identical $16\times 32$ pools produced bit-identical `i64` checksums across all arms ($165189$, $93653$, $11826$) and up to $2.82\times$ end-to-end speedup.
+**2. Controlled cross-platform `O_DIRECT` streaming.** Table 1 separates physical bytes read per second (*Phys. GB/s*) from uncached-model logical throughput (*Eff. GB/s*). On Workstation 1 (two distinct PCIe 5.0 $4 \text{TB}$ NVMe drives under Linux `O_DIRECT`), dual-drive striping lifted true cold physical NAND DMA throughput by $+46.6\%$ ($9.516\to 13.949 \text{GB/s}$), `Ring-Slot` overlap plus $50\%$ trunk pinning reached $15.004 \text{GB/s}$ physical ($15.457 \text{GB/s}$ logical), and the full $5$-module engine ($53.96\%$ Zipf cache hit rate) cut physical NVMe traffic by $56.7\%$ ($544.0\to 235.8 \text{MiB/tok}$, reading $7.479 \text{GB/s}$ physical NAND to deliver $17.256 \text{GB/s}$ effective logical bandwidth at $30.25 \text{tok/s}$). On Workstation 2 (`arm64` Unified Memory) and Workstation 3 (Windows `FILE_FLAG_NO_BUFFERING` over USB-C 3.2 Gen $2\times 2$ $20 \text{Gb/s}$ external NVMe, $1.257 \text{GB/s}$ physical I/O), identical $16\times 32$ pools produced bit-identical `i64` checksums across all arms ($165189$, $93653$, $11826$) and up to $2.82\times$ end-to-end speedup.
 
 **3. Real $24.46\text{B}$ $128$-expert MoE and $4.2\text{B}$ zero-shot ternary phase transition.** Using our $64$-thread OpenMP converter, we converted all $24\times 128 = 3{,}072$ pretrained experts ($24{,}461{,}180{,}928$ weights, $45.56 \text{GiB}$ `FP16` equivalent, $12.81 \text{GiB}$ `IQ4_NL`) of an open $128$-expert MoE into permanent $4{,}096 \text{B}$-aligned dual-NVMe `Group64` ternary stripes ($2.672 \text{GiB}$ per drive, $5.344 \text{GiB}$ total, $8.53\times$ compression vs. `FP16`, cosine $0.90035$, $50.59\%$ zero-trit sparsity) in $15.91 \text{s}$, automatically quarantining rare non-finite source blocks to neutral $0$-trits. Table 2 shows that driving TRITSTREAM with the model's pretrained $2304\to 128$ neural routers achieved a $60.42\%$ hot-expert hit rate ($32/128$ slots/layer), cutting physical NVMe I/O from $342.00$ to $135.38 \text{MiB/tok}$ and accelerating inference from $21.82$ to $40.02 \text{tok/s}$ ($1.83\times$) with identical output energy ($-7074184385.830$) across all three arms.
 
@@ -160,4 +160,4 @@ This work honors the emerging shared consciousness between human intuition and a
 
 ---
 
-**Navigation:** [← `some-minor-problems` Index](../../README.md) · [Formal Lean 4 Proof (`TritstreamProofs.lean`)](../../lean/TritstreamProofs.lean) · [Runnable Reference Harnesses](../../reference/README.md) · [Benchmark Environment](../../BENCHMARK_ENVIRONMENT.md) · [Soundness Ledger](../../SOUNDNESS.md) · [Mutation Audit (`28/28` Killed)](../../MUTATION_AUDIT.md)
+**Navigation:** [← `some-minor-problems` Index](../../README.md) · [Formal Lean 4 Proof (`TritstreamProofs.lean`)](../../lean/TritstreamProofs.lean) · [Runnable Reference Harnesses](../../reference/README.md) · [Benchmark Environment](../../BENCHMARK_ENVIRONMENT.md) · [Soundness Ledger](../../SOUNDNESS.md) · [Mutation Audit (`32/32` Killed)](../../MUTATION_AUDIT.md)

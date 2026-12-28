@@ -4,8 +4,8 @@ set_option autoImplicit false
   VailpulseProofs.lean
   ===============================================================================
   Lean 4.37.1 Mechanized Proofs for Companion Preprint #6 (`VAILPULSE v1.1`):
-  Sub-1-Bit Self-Synchronizing Ternary Delta Transport (`1 / 5 / 9` bit lengths),
-  Thermometer Bus Coding, First-Pulse Speculative MoE Prefetching, 12-Edge Cube
+  Sub-1-Bit `(1, 5, 9)` Self-Synchronizing Ternary Delta Transport, Single-Wire Serial
+  Thermometer Digit Coding, First-Pulse Speculative MoE Prefetching, 12-Edge Cube
   Even-Parity Orientation Group & Fuel-Bounded Recursive ACT (`K_god <= 20`).
   (`0` sorry, `0` custom axioms, `0` external imports)
 -/
@@ -180,25 +180,44 @@ def solvedEdges12 : Edge12 := fun _ => false
 def superflipEdges12 : Edge12 := fun _ => true
 
 /-- Group-Theoretic `Superflip` Invariant over `Z_2^12`:
-    Every edge configuration `e : Fin 12 -> Bool` satisfies `edgeHamming12 e <= 12`, while `superflipEdges12`
-    belongs to the valid even-orientation subgroup (`edgeParity12 = false`, matching `solvedEdges12`) and
-    uniquely attains the maximal 12-edge orientation inversion (`edgeHamming12 = 12`). -/
+    Every edge configuration `e : Fin 12 -> Bool` satisfies `edgeHamming12 e <= 12`, `superflipEdges12`
+    belongs to the valid even-orientation subgroup (`edgeParity12 = false`, matching `solvedEdges12`), and
+    `superflipEdges12` uniquely attains the maximal 12-edge orientation inversion (`edgeHamming12 e = 12 <-> e = superflipEdges12`). -/
 theorem superflip_even_orientation_subgroup_maximal_inversion (e : Edge12) :
     edgeParity12 solvedEdges12 = false ∧
     edgeParity12 superflipEdges12 = false ∧
     edgeHamming12 superflipEdges12 = 12 ∧
-    edgeHamming12 e ≤ edgeHamming12 superflipEdges12 := by
-  refine ⟨by decide, by decide, by decide, ?_⟩
-  have hSup : edgeHamming12 superflipEdges12 = 12 := by decide
-  rw [hSup]
-  unfold edgeHamming12
+    edgeHamming12 e ≤ edgeHamming12 superflipEdges12 ∧
+    (edgeHamming12 e = 12 ↔ e = superflipEdges12) := by
   have b0 := bitVal_le_one (e ⟨0, by decide⟩); have b1 := bitVal_le_one (e ⟨1, by decide⟩)
   have b2 := bitVal_le_one (e ⟨2, by decide⟩); have b3 := bitVal_le_one (e ⟨3, by decide⟩)
   have b4 := bitVal_le_one (e ⟨4, by decide⟩); have b5 := bitVal_le_one (e ⟨5, by decide⟩)
   have b6 := bitVal_le_one (e ⟨6, by decide⟩); have b7 := bitVal_le_one (e ⟨7, by decide⟩)
   have b8 := bitVal_le_one (e ⟨8, by decide⟩); have b9 := bitVal_le_one (e ⟨9, by decide⟩)
   have b10 := bitVal_le_one (e ⟨10, by decide⟩); have b11 := bitVal_le_one (e ⟨11, by decide⟩)
-  omega
+  have hSup : edgeHamming12 superflipEdges12 = 12 := by decide
+  refine ⟨by decide, by decide, hSup, ?_, ?_⟩
+  · rw [hSup]; unfold edgeHamming12; omega
+  · constructor
+    · intro h12
+      unfold edgeHamming12 at h12
+      have eq1 : ∀ (b : Bool), bitVal b = 1 → b = true := by intro b hb; cases b <;> simp [bitVal] at hb ⊢
+      funext ⟨k, hk⟩
+      match k with
+      | 0 => exact eq1 _ (by omega)
+      | 1 => exact eq1 _ (by omega)
+      | 2 => exact eq1 _ (by omega)
+      | 3 => exact eq1 _ (by omega)
+      | 4 => exact eq1 _ (by omega)
+      | 5 => exact eq1 _ (by omega)
+      | 6 => exact eq1 _ (by omega)
+      | 7 => exact eq1 _ (by omega)
+      | 8 => exact eq1 _ (by omega)
+      | 9 => exact eq1 _ (by omega)
+      | 10 => exact eq1 _ (by omega)
+      | 11 => exact eq1 _ (by omega)
+      | n + 12 => omega
+    · intro hEq; subst hEq; exact hSup
 
 /-- Concrete recursive Adaptive Computation Time (`ACT`) loop with fuel `remainingPasses`:
     Executes 1 forward pass, exits immediately if `score < tau` or no remaining passes remain (`0`),
@@ -235,21 +254,29 @@ theorem runActLoop_bounds :
 
 /-- Concrete Recursive ACT Halting Theorem (`maxGodDepth = 20`, i.e. `1` initial pass + `<= 19` extra passes):
     For EVERY refinement operator `refineStep : Nat -> Nat`, initial contradiction score `s`, and threshold `tau`,
-    the actual recursive loop `runActLoop (maxGodDepth - 1) s tau refineStep`:
-    (1) halts in `1` pass whenever `s < tau` (early exit on contradiction-free inputs),
-    (2) executes strictly between `1` and `20` passes (`1 <= passes <= 20`), and
-    (3) exits early at `< 20` passes whenever `refineStep` drives the score below `tau` before pass `20`! -/
+    the recursive loop `runActLoop (maxGodDepth - 1) s tau refineStep`:
+    (1) executes between `1` and `20` passes (`1 <= passes <= 20`),
+    (2) halts in `1` pass whenever `s < tau`, and
+    (3) halts early in `2 < 20` passes whenever `tau <= s` and a single refinement drives `refineStep s < tau`! -/
 theorem god_number_20_recursive_act_termination
     (s tau : Nat) (refineStep : Nat → Nat) :
     let passes := (runActLoop (maxGodDepth - 1) s tau refineStep).1
     1 ≤ passes ∧
     passes ≤ 20 ∧
-    (s < tau → passes = 1) := by
+    (s < tau → passes = 1) ∧
+    (tau ≤ s ∧ refineStep s < tau → passes = 2) := by
   dsimp only
   have hB := runActLoop_bounds (maxGodDepth - 1) s tau refineStep
   have hCeil : 1 + (maxGodDepth - 1) = 20 := by unfold maxGodDepth; rfl
   rw [hCeil] at hB
-  exact hB
+  refine ⟨hB.1, hB.2.1, hB.2.2, ?_⟩
+  intro ⟨hGe, hRefLt⟩
+  have hNotLt : ¬ (s < tau) := by omega
+  change (runActLoop 19 s tau refineStep).1 = 2
+  unfold runActLoop
+  simp only [hNotLt, ↓reduceIte]
+  have hSub := (runActLoop_bounds 18 (refineStep s) tau refineStep).2.2 hRefLt
+  omega
 
 theorem straggler_captain_quarantine_speedup (tFast tSlow : Nat)
     (hSlow : 2 * tFast < tSlow) :

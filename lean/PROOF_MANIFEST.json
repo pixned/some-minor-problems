@@ -3,9 +3,9 @@
   "lean_version": "Lean (version 4.37.1, commit 6be762c4573d467cf3159beda61a8e74cc269a36, Release)",
   "modules": {
     "VigilProofs.lean": {
-      "bytes": 48907,
+      "bytes": 48945,
       "lines": 1121,
-      "sha256": "729a11150118fb2b5c6f6a06c130b467e7efacbf4b42a288f61fec3c5a36d52d",
+      "sha256": "3e21dd1237dfc69944224501fa34b6cbafe65ccdfba8ab8d9c2eeb3af52e8da4",
       "theorem_count": 36,
       "private_helper_theorems": 0,
       "auto_implicit_disabled": true,
@@ -301,10 +301,10 @@
       ]
     },
     "ChronoShieldProofs.lean": {
-      "bytes": 41616,
-      "lines": 915,
-      "sha256": "9243a7fc80686a8e7419834422fe39d231ef1288e4b5ee953c86a806401d8a4e",
-      "theorem_count": 37,
+      "bytes": 47618,
+      "lines": 1059,
+      "sha256": "7b261ececc2df2536907a473ba7e5e5b8600ccb5cfc9282310e4ffe5bfd54e4c",
+      "theorem_count": 41,
       "private_helper_theorems": 0,
       "auto_implicit_disabled": true,
       "theorems": [
@@ -334,6 +334,8 @@
         "ecc_repetition_majority_zero_bit_error",
         "hqc_toy_block47_noise_budget",
         "overallParity_flipBitAt",
+        "secdedSynBit72_flipBitAt",
+        "distinctCols72_differ_on_some_bit",
         "secded_single_vs_double_distance",
         "lease_64b_exact_layout",
         "triple_math_survival_combiner",
@@ -342,7 +344,9 @@
         "chronostop_blocks_hallucinated_early_exit",
         "chronostop_never_converges_below_qmin",
         "chronostop_instant_convergence_at_sweet_spot",
+        "chronostop_pingpong_or_repeat_cuts_unresolved",
         "chronostop_stall_triggers_pivot_strategy",
+        "chronostop_pivot_resets_stall_streak",
         "decideStop_active_implies_fuel_pos",
         "chronostop_step_strictly_decreases_lyapunov"
       ],
@@ -373,6 +377,8 @@
         "'ChronoShieldProofs.ecc_repetition_majority_zero_bit_error' depends on axioms: [propext, Classical.choice, Quot.sound]",
         "'ChronoShieldProofs.hqc_toy_block47_noise_budget' does not depend on any axioms",
         "'ChronoShieldProofs.overallParity_flipBitAt' depends on axioms: [propext, Classical.choice, Quot.sound]",
+        "'ChronoShieldProofs.secdedSynBit72_flipBitAt' depends on axioms: [propext, Classical.choice, Quot.sound]",
+        "'ChronoShieldProofs.distinctCols72_differ_on_some_bit' depends on axioms: [propext, Classical.choice, Quot.sound]",
         "'ChronoShieldProofs.secded_single_vs_double_distance' depends on axioms: [propext, Classical.choice, Quot.sound]",
         "'ChronoShieldProofs.lease_64b_exact_layout' does not depend on any axioms",
         "'ChronoShieldProofs.triple_math_survival_combiner' depends on axioms: [propext]",
@@ -381,15 +387,17 @@
         "'ChronoShieldProofs.chronostop_blocks_hallucinated_early_exit' depends on axioms: [propext, Classical.choice, Quot.sound]",
         "'ChronoShieldProofs.chronostop_never_converges_below_qmin' depends on axioms: [propext, Classical.choice, Quot.sound]",
         "'ChronoShieldProofs.chronostop_instant_convergence_at_sweet_spot' depends on axioms: [propext, Classical.choice, Quot.sound]",
+        "'ChronoShieldProofs.chronostop_pingpong_or_repeat_cuts_unresolved' depends on axioms: [propext, Classical.choice, Quot.sound]",
         "'ChronoShieldProofs.chronostop_stall_triggers_pivot_strategy' depends on axioms: [propext, Classical.choice, Quot.sound]",
+        "'ChronoShieldProofs.chronostop_pivot_resets_stall_streak' depends on axioms: [propext]",
         "'ChronoShieldProofs.decideStop_active_implies_fuel_pos' depends on axioms: [propext, Classical.choice, Quot.sound]",
         "'ChronoShieldProofs.chronostop_step_strictly_decreases_lyapunov' depends on axioms: [propext, Classical.choice, Quot.sound]"
       ]
     },
     "TernaryEccProofs.lean": {
-      "bytes": 9589,
+      "bytes": 9609,
       "lines": 240,
-      "sha256": "cc2c9a05e1753757fe2e1f9370edbbc9c667c8c2db43d3b8f8b6afb664bb9738",
+      "sha256": "d93cbc474b1fb20d5ba558336f44d5d74237317c38f3bf1045c5642318d11f69",
       "theorem_count": 13,
       "private_helper_theorems": 0,
       "auto_implicit_disabled": true,
@@ -449,9 +457,9 @@
       ]
     },
     "TritstreamProofs.lean": {
-      "bytes": 12121,
+      "bytes": 12102,
       "lines": 286,
-      "sha256": "72576fb4c9d24616bfc776a76608bbf74f7fbed16216da6370922b7c1e5da425",
+      "sha256": "d5295bda5ed69d885f2a9b6ac5f882d0b3df63ea9736eef4e4d846a43f4136a9",
       "theorem_count": 18,
       "private_helper_theorems": 0,
       "auto_implicit_disabled": true,
@@ -497,9 +505,9 @@
       ]
     },
     "VailpulseProofs.lean": {
-      "bytes": 11870,
-      "lines": 274,
-      "sha256": "44f1c6819a173757138302ef3ecd7632f3da472c6c70b2072aab5df50f0c19b3",
+      "bytes": 12989,
+      "lines": 301,
+      "sha256": "95ec59c6c0f2a991bc4226e1046abdae5cc7c474f28d5c94abf5877f1663a8d8",
       "theorem_count": 14,
       "private_helper_theorems": 0,
       "auto_implicit_disabled": true,
