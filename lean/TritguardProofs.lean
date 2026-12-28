@@ -1,5 +1,7 @@
+set_option autoImplicit false
+
 /-
-  TRITGUARD v1.2 — Mechanized Formal Proofs in Lean 4.37.1 (Core Kernel Only, Zero `sorry`, Zero Custom Axioms)
+  TRITGUARD v1.3 — Mechanized Formal Proofs in Lean 4.37.1 (Core Kernel Only, Zero `sorry`, Zero Custom Axioms)
   Covers all formal results in:
     "TRITGUARD: Zero-Master-Weight Ternary Memory Pools, Sparse Integer Boundary Pinning, and Post-Quantum Continuous Ratcheting"
     - Lemma 1 (5-trit/byte base-3 bijection {-1,0,+1}^5 <-> {0..242}, >= 243 rejection, canonical tail padding)
@@ -998,18 +1000,25 @@ structure TargetTweak where
   saltTag  : Nat
   deriving DecidableEq, Repr
 
+def commitDigestBits : Nat := 256
+def untweakedShortDigestBits : Nat := 128
+
+def effectiveMultiTargetBits (digestBits log2Targets : Nat) : Nat :=
+  digestBits - log2Targets
+
 /-- Theorem 4 (Multi-Target `10^8`-Key Tweaked Preimage Margin):
     Across `M <= 100,000,000 < 2^27` active targets, untweaked `128`-bit digests lose up to `27` bits
-    (`128 - 27 = 101 < 128`), whereas `256`-bit `SHA-512/256` commitments with injective `(targetId, epoch, saltTag)`
-    tweaks isolate distinct targets/epochs and preserve `>= 229 >= 128` classical (`>= 128` Grover-seeded) security bits. -/
+    (`128 - 27 = 101 < 128`), whereas `256`-bit `SHA-512/256` commitments (`commitDigestBits = 256`) with injective
+    `(targetId, epoch, saltTag)` tweaks isolate distinct targets/epochs and preserve `>= 229 >= 128` classical bits. -/
 theorem theorem4_multi_target_100m_tweaked_security_margin
     (a b : TargetTweak) (log2Targets : Nat)
     (hBound : log2Targets ≤ 27)
     (hDistinct : a.targetId ≠ b.targetId ∨ a.epoch ≠ b.epoch) :
     100000000 < 2 ^ 27 ∧
-    128 - 27 < 128 ∧
-    128 ≤ 256 - log2Targets ∧
+    effectiveMultiTargetBits untweakedShortDigestBits 27 < 128 ∧
+    128 ≤ effectiveMultiTargetBits commitDigestBits log2Targets ∧
     a ≠ b := by
+  unfold effectiveMultiTargetBits commitDigestBits untweakedShortDigestBits
   refine ⟨by decide, by decide, by omega, ?_⟩
   intro hEq
   rw [hEq] at hDistinct
@@ -1031,18 +1040,56 @@ theorem theorem5_drop_zeroization_wipes_all_secret_lanes
 
 end TritguardProofs
 
+#print axioms TritguardProofs.Trit.toDigit_ofDigit
 #print axioms TritguardProofs.lemma1_pack_range_and_roundtrip
+#print axioms TritguardProofs.lemma1_zero_block_is_121
 #print axioms TritguardProofs.lemma1_decode_bijection_and_reject_243_255
+#print axioms TritguardProofs.lemma1_packed_byte_counts
+#print axioms TritguardProofs.lemma1_canonical_tail_injective
+#print axioms TritguardProofs.bounded_sum_abs
+#print axioms TritguardProofs.roundQ8_neg_symm
 #print axioms TritguardProofs.theorem1_accumulator_overflow_bounds
 #print axioms TritguardProofs.theorem1_branchless_bitmask_equals_ternary
 #print axioms TritguardProofs.theorem1_sparse_zeroskip_equals_dense
 #print axioms TritguardProofs.theorem1_canary_catches_corrupt_block
+#print axioms TritguardProofs.signed_le_abs_sum
 #print axioms TritguardProofs.theorem2_ptq_drift_upper_bound
+#print axioms TritguardProofs.theorem2_table2_eight_cells_top2_zero_alarms
+#print axioms TritguardProofs.abs_mul_sign
 #print axioms TritguardProofs.theorem2_unbiased_dithering_and_deviation
+#print axioms TritguardProofs.mulX_add
+#print axioms TritguardProofs.mulX_scale
+#print axioms TritguardProofs.powX_add
+#print axioms TritguardProofs.powX_scale
+#print axioms TritguardProofs.powX_add_exp
+#print axioms TritguardProofs.powX_comm
+#print axioms TritguardProofs.powX_coeff
+#print axioms TritguardProofs.polyMulPrefix_zero_left
+#print axioms TritguardProofs.polyMulPrefix_linear_left
+#print axioms TritguardProofs.ringMul_add_left
+#print axioms TritguardProofs.polyMulPrefix_scale_left
+#print axioms TritguardProofs.polyMulPrefix_powX_comm
+#print axioms TritguardProofs.ringMul_right_comm
+#print axioms TritguardProofs.ringMul_one_left
+#print axioms TritguardProofs.ringMul_comm
+#print axioms TritguardProofs.ringMul_add_right
+#print axioms TritguardProofs.int_dvd_mod_sub_self
+#print axioms TritguardProofs.powX_dvd_congr
+#print axioms TritguardProofs.ringMul_dvd_mod_left
+#print axioms TritguardProofs.powX_abs_le_one
+#print axioms TritguardProofs.ternary_ringMul_coeff_bound
+#print axioms TritguardProofs.module_lwe_bilinear_cancel
+#print axioms TritguardProofs.decapsThreshold3329_exact
 #print axioms TritguardProofs.theorem3_zero_failure_decapsulation
+#print axioms TritguardProofs.section5_lease_wire_budget_ratio
+#print axioms TritguardProofs.additive_fixed_point_iff_zero
+#print axioms TritguardProofs.multiplicative_fixed_points_pm_one
 #print axioms TritguardProofs.balanced_ternary_iff_dual_inversion_fixed_point
 #print axioms TritguardProofs.zero_inverse_swaps_with_infinity_pole
+#print axioms TritguardProofs.mul_inv_is_total_involution
+#print axioms TritguardProofs.wheel_zero_times_zero_inv_is_nullity
 #print axioms TritguardProofs.cross_inverse_is_exact_orthogonal_90deg
+#print axioms TritguardProofs.cross_inverse_period_four_2pi_circle
 #print axioms TritguardProofs.reversible_tagged_zero_lossless
 #print axioms TritguardProofs.theorem4_multi_target_100m_tweaked_security_margin
 #print axioms TritguardProofs.theorem5_drop_zeroization_wipes_all_secret_lanes

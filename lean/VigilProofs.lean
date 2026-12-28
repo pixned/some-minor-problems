@@ -1,3 +1,5 @@
+set_option autoImplicit false
+
 /-
   VIGIL v2.2 — Mechanized Formal Proofs in Lean 4.37.1 (Core Kernel Only, Zero `sorry`, Zero Custom Axioms)
   Covers all formal results in:
@@ -689,6 +691,39 @@ def runSchmitt (delta : Nat) : SchmittState → List SampleTriple → SchmittSta
   | st, [] => st
   | st, s :: ss => runSchmitt delta (schmittStep delta st s) ss
 
+/-- Timestamp-guarded Schmitt update implementing Note 0001 Section 5's two stream hygiene rules:
+    (1) Non-increasing timestamps (`s.tMs <= tPrev`) are ignored without mutating state or clock.
+    (2) Sample gaps exceeding `maxGapMs` (`> 40 ms` dropout) reset `SchmittState` to `emptySchmitt` before step evaluation. -/
+def schmittTimedStep (delta maxGapMs : Nat) (lastSampleMs : Option Nat)
+    (st : SchmittState) (s : SampleTriple) : Option Nat × SchmittState :=
+  match lastSampleMs with
+  | none => (some s.tMs, schmittStep delta st s)
+  | some tPrev =>
+      if s.tMs ≤ tPrev then
+        (some tPrev, st)
+      else if maxGapMs < s.tMs - tPrev then
+        (some s.tMs, schmittStep delta emptySchmitt s)
+      else
+        (some s.tMs, schmittStep delta st s)
+
+theorem theorem2_nonincreasing_timestamp_ignored
+    (delta maxGapMs tPrev : Nat) (st : SchmittState) (s : SampleTriple)
+    (hNonInc : s.tMs ≤ tPrev) :
+    schmittTimedStep delta maxGapMs (some tPrev) st s = (some tPrev, st) := by
+  unfold schmittTimedStep
+  simp [hNonInc]
+
+theorem theorem2_gap_over_40ms_resets_gate
+    (delta tPrev : Nat) (hDeltaPos : 0 < delta)
+    (st : SchmittState) (s : SampleTriple)
+    (hGap : 40 < s.tMs - tPrev) :
+    (schmittTimedStep delta 40 (some tPrev) st s).1 = some s.tMs ∧
+    (schmittTimedStep delta 40 (some tPrev) st s).2.gate = false := by
+  have hInc : ¬ (s.tMs ≤ tPrev) := by omega
+  unfold schmittTimedStep
+  simp only [hInc, ↓reduceIte, hGap]
+  exact ⟨trivial, theorem2_sub_delta_never_opens delta hDeltaPos emptySchmitt s rfl (fun _ h => by cases h)⟩
+
 theorem theorem2_single_tick_spikes_never_open (delta : Nat) :
     ∀ (samples : List SampleTriple) (st : SchmittState),
       st.gate = false → st.riseStart = none →
@@ -1049,10 +1084,38 @@ theorem lemma6_feasible_optimum {R : Type} (catalog : List R) (phi : R → Bool)
 end VigilProofs
 
 #print axioms VigilProofs.lemma1_reference_binding
+#print axioms VigilProofs.half_open_expiry_fails_closed
+#print axioms VigilProofs.brush_consumes_counter_and_blocks_replay
+#print axioms VigilProofs.no_grants_when_slot_empty
 #print axioms VigilProofs.lemma2_single_grant_within_epoch
+#print axioms VigilProofs.toFixedBE_length
+#print axioms VigilProofs.toFixedBE_all_octets
+#print axioms VigilProofs.evalBE_toFixedBE
+#print axioms VigilProofs.evalBE_lt_pow
+#print axioms VigilProofs.toFixedBE_evalBE
+#print axioms VigilProofs.evalBE_stripLeadingZeros
+#print axioms VigilProofs.stripLeadingZeros_nonempty_head_pos
+#print axioms VigilProofs.stripLeadingZeros_length_le
+#print axioms VigilProofs.stripLeadingZeros_all_octets
+#print axioms VigilProofs.evalBE_pos_head_unique
+#print axioms VigilProofs.lemma3_encode_valid
 #print axioms VigilProofs.lemma3_unique_integer_body
+#print axioms VigilProofs.checkMinimalBodyBool_iff
+#print axioms VigilProofs.decodeDer_of_canonical
 #print axioms VigilProofs.theorem1_p1363_der_bijection
+#print axioms VigilProofs.theorem1_0x30_prefix_and_64byte_der_witnesses
 #print axioms VigilProofs.lemma4_dead_band_preserves_gate
+#print axioms VigilProofs.theorem2_palm_resets_completely
+#print axioms VigilProofs.theorem2_sub_delta_never_opens
+#print axioms VigilProofs.theorem2_nonincreasing_timestamp_ignored
+#print axioms VigilProofs.theorem2_gap_over_40ms_resets_gate
+#print axioms VigilProofs.theorem2_single_tick_spikes_never_open
+#print axioms VigilProofs.separated_span_lower_bound
 #print axioms VigilProofs.theorem2_transition_count_bound
+#print axioms VigilProofs.hidden_ticks_emit_zero_bytes
+#print axioms VigilProofs.applyUpdates_preserves_unlisted
+#print axioms VigilProofs.applyUpdates_sets_unique_entry
+#print axioms VigilProofs.lemma5_step_reconstruction
 #print axioms VigilProofs.lemma5_inductive_stream_reconstruction
+#print axioms VigilProofs.selectRuntimeLoop_spec
 #print axioms VigilProofs.lemma6_feasible_optimum

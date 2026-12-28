@@ -1,159 +1,290 @@
 #!/usr/bin/env python3
 """
-Portable standalone Lean 4.37.1 specification mutation runner (M01..M20 across all 9 proof modules).
-Injects each single-rule defect into a temporary copy and verifies the Lean 4 kernel rejects it.
+Portable standalone Lean 4.37.1 (`M01`..`M24` pure `def`-only) + in-repository
+Safe-Rust (`M25`..`M28` against `reference/tritguard_ref`) mutation runner.
+
+Mechanically enforces `assert_target_inside_def_block` so zero Lean mutants ever
+touch a `theorem` or `lemma` statement. Pass `--lean-only` if `cargo` is unavailable.
 """
 
 import os
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LEAN_DIR = REPO_ROOT / "lean"
+RUST_REF_DIR = REPO_ROOT / "reference" / "tritguard_ref"
 
 LEAN_MUTANTS = [
     [
         "M01_VIGIL_ALLOW_EXPIRED_BOUNDARY",
         "VigilProofs.lean",
-        "decide (P.refPair = r ∧ P.scope = reqScope ∧ P.version = reqVer ∧ P.t0 ≤ nowMs ∧ nowMs < P.t1)",
-        "decide (P.refPair = r ∧ P.scope = reqScope ∧ P.version = reqVer ∧ P.t0 ≤ nowMs ∧ nowMs ≤ P.t1)"
+        "P.t0 ≤ nowMs ∧ nowMs < P.t1",
+        "P.t0 ≤ nowMs ∧ nowMs ≤ P.t1",
+        "Weakens half-open expiry [t0, t1) in `def verifierRechecksRecord` to closed [t0, t1]"
     ],
     [
         "M02_VIGIL_BRUSH_SKIP_COUNTER_RESERVE",
         "VigilProofs.lean",
         "let stReserved : VerifierState := { st with lastCounter := ev.seq }",
-        "let stReserved : VerifierState := st"
+        "let stReserved : VerifierState := st",
+        "Omits monotonic counter burn on <180 ms tactile brush in `def verifyStep`"
     ],
     [
-        "M03_TRITGUARD_ALLOW_BYTE_243",
+        "M03_VIGIL_SCHMITT_IGNORE_40MS_DROPOUT",
+        "VigilProofs.lean",
+        "else if maxGapMs < s.tMs - tPrev then",
+        "else if false then",
+        "Disables >40 ms sample-dropout gate reset in `def schmittTimedStep`"
+    ],
+    [
+        "M04_TRITGUARD_ALLOW_BYTE_243",
         "TritguardProofs.lean",
         "if 243 ≤ c then",
-        "if 244 ≤ c then"
+        "if 244 ≤ c then",
+        "Weakens 5-trit byte decoder in `def unpackTrit5` to admit non-canonical byte 243"
     ],
     [
-        "M04_TRITGUARD_NO_SECRET_ZEROIZE",
+        "M05_TRITGUARD_NO_SECRET_ZEROIZE",
         "TritguardProofs.lean",
         "def zeroizeBuffer (n : Nat) (_secret : Fin n → UInt8) : Fin n → UInt8 :=\n  fun _ => 0",
-        "def zeroizeBuffer (n : Nat) (_secret : Fin n → UInt8) : Fin n → UInt8 :=\n  fun i => _secret i"
+        "def zeroizeBuffer (n : Nat) (_secret : Fin n → UInt8) : Fin n → UInt8 :=\n  fun i => _secret i",
+        "Leaves secret bytes intact in `def zeroizeBuffer`"
     ],
     [
-        "M05_TRITGUARD_MULTI_TARGET_WEAK_DIGEST",
+        "M06_TRITGUARD_MULTI_TARGET_SHORT_DIGEST",
         "TritguardProofs.lean",
-        "128 ≤ 256 - log2Targets",
-        "128 ≤ 140 - log2Targets"
+        "def commitDigestBits : Nat := 256",
+        "def commitDigestBits : Nat := 140",
+        "Shrinks `def commitDigestBits` from 256 to 140 across 10^8 tweaked targets (<128-bit margin)"
     ],
     [
-        "M06_CONCORD_BREAK_COVER_CONDITION",
+        "M07_CONCORD_BREAK_COVER_CONDITION",
         "ConcordProofs.lean",
         "((!classicalDisabled) && everydayEcc actors) || pqcBackup actors",
-        "(!classicalDisabled) && everydayEcc actors"
+        "(!classicalDisabled) && everydayEcc actors",
+        "Drops PQC backup execution leaf in `def canExecuteContract` after classical disablement"
     ],
     [
-        "M07_CONCORD_BATCH_NO_SAVINGS",
+        "M08_CONCORD_BATCH_NO_WITNESS_SHARING",
         "ConcordProofs.lean",
-        "5777 + 20 * 32 = 6417",
-        "5777 + 20 * 32 = 115540"
+        "def sharedWitnessBatchBytes (numInputs sigBytes hashBytes : Nat) : Nat :=\n  sigBytes + numInputs * hashBytes",
+        "def sharedWitnessBatchBytes (numInputs sigBytes hashBytes : Nat) : Nat :=\n  numInputs * sigBytes + numInputs * hashBytes",
+        "Duplicates full PQC signature per input in `def sharedWitnessBatchBytes`"
     ],
     [
-        "M08_THETA_BREAK_CHEBYSHEV_P2_ORTHOGONALITY",
+        "M09_THETA_BREAK_CHEBYSHEV_P2_ORTHOGONALITY",
         "ThetaLiftProofs.lean",
         "def P2 (t : Trit) : Int := 3 * (t.toInt * t.toInt) - 2",
-        "def P2 (t : Trit) : Int := 3 * (t.toInt * t.toInt) - 1"
+        "def P2 (t : Trit) : Int := 3 * (t.toInt * t.toInt) - 1",
+        "Perturbs discrete Chebyshev-3 polynomial `def P2`, breaking ternary orthogonality"
     ],
     [
-        "M09_THETA_BREAK_SCALE6_RECONSTRUCTION",
+        "M10_THETA_BREAK_SCALE6_RECONSTRUCTION",
         "ThetaLiftProofs.lean",
         "def thetaHat1 (f : Trit → Int) : Int := sumTrit (fun u => f u * P1 u)",
-        "def thetaHat1 (f : Trit → Int) : Int := sumTrit (fun u => f u * P0 u)"
+        "def thetaHat1 (f : Trit → Int) : Int := sumTrit (fun u => f u * P0 u)",
+        "Corrupts first discrete Theta coefficient `def thetaHat1`, breaking scale-6 reconstruction"
     ],
     [
-        "M10_CHRONO_ALLOW_HALLUCINATED_DONE",
+        "M11_CHRONO_ALLOW_HALLUCINATED_DONE",
         "ChronoShieldProofs.lean",
         "if st.unresolvedSyndromes == 0 then",
-        "if st.unresolvedSyndromes <= 1 then"
+        "if st.unresolvedSyndromes <= 1 then",
+        "Permits `def decideStop` to declare ConvergedDone while 1 syndrome remains broken"
     ],
     [
-        "M11_CHRONO_WEAK_LYAPUNOV_POTENTIAL",
+        "M12_CHRONO_WEAK_LYAPUNOV_POTENTIAL",
         "ChronoShieldProofs.lean",
         "st.unresolvedSyndromes * (bMax + 1) + st.remainingFuel",
-        "st.unresolvedSyndromes * bMax + st.remainingFuel"
+        "st.unresolvedSyndromes * bMax + st.remainingFuel",
+        "Off-by-one weight in `def lyapunovPotential` allowing fuel refill to stall strict decrease"
     ],
     [
-        "M12_ECC_PALEY_MATRIX_SIGN_DEFECT",
+        "M13_CHRONO_FUEL_ZERO_FALSE_CONVERGENCE",
+        "ChronoShieldProofs.lean",
+        "    else if st.remainingFuel == 0 then\n      .BudgetOrPingPongCut",
+        "    else if st.remainingFuel == 0 then\n      .ConvergedDone",
+        "Returns false `ConvergedDone` below `qMin` when fuel hits 0 in `def decideStop`"
+    ],
+    [
+        "M14_CHRONO_X1_FUEL_ZERO_INFINITE_CONTINUE",
+        "ChronoShieldProofs.lean",
+        "  else if st.remainingFuel == 0 then\n    .BudgetOrPingPongCut",
+        "  else if st.remainingFuel == 0 then\n    .ContinueStep",
+        "Reviewer-B X1 defect: returns `ContinueStep` at `remainingFuel == 0` in `def decideStop` (infinite loop)"
+    ],
+    [
+        "M15_CHRONO_X2_DISABLE_PIVOT_STRATEGY",
+        "ChronoShieldProofs.lean",
+        "  else if decide (maxStall ≤ st.stallStreak) then\n    .PivotStrategy",
+        "  else if decide (maxStall ≤ st.stallStreak) then\n    .ContinueStep",
+        "Reviewer-B X2 defect: disables `.PivotStrategy` on `maxStall <= stallStreak` in `def decideStop`"
+    ],
+    [
+        "M16_ECC_PALEY_MATRIX_SIGN_DEFECT",
         "TernaryEccProofs.lean",
         "centerMod3 (m0       + m2 - m3 - m4 + m5),",
-        "centerMod3 (m0       + m2 + m3 - m4 + m5),"
+        "centerMod3 (m0       + m2 + m3 - m4 + m5),",
+        "Flips one sign in bordered Paley matrix `def paleyMul`, breaking A^2 = -I_6 and d_min = 6"
     ],
     [
-        "M13_ECC_QUARANTINE_LEAKS_NONZERO",
+        "M17_ECC_QUARANTINE_LEAKS_NONZERO",
         "TernaryEccProofs.lean",
         "| .quarantine => 0",
-        "| .quarantine => 1"
+        "| .quarantine => 1",
+        "Leaks +1 instead of neutral 0 on quarantined 3-trit burst in `def safeAccumulatorContribution`"
     ],
     [
-        "M14_JACOBIAN_DET_SIGN_CORRUPTION",
+        "M18_JACOBIAN_PDERIVZ_SIGN_DEFECT",
         "JacobianProofs.lean",
-        "def j22 (x : Int) : Int :=\n  -(x ^ 3)",
-        "def j22 (x : Int) : Int :=\n  x ^ 3"
+        "def pderivZ : Poly3 → Poly3\n  | .const _ => .const 0\n  | .varX    => .const 0\n  | .varY    => .const 0\n  | .varZ    => .const 1",
+        "def pderivZ : Poly3 → Poly3\n  | .const _ => .const 0\n  | .varX    => .const 0\n  | .varY    => .const 0\n  | .varZ    => .const (-1)",
+        "Flips `d(z)/dz` sign in mechanical differentiator `def pderivZ`, breaking `det(J_F) = -2`"
     ],
     [
-        "M15_JACOBIAN_BRANCH_TAG_COLLISION",
+        "M19_JACOBIAN_BRANCH_TAG_COLLISION",
         "JacobianProofs.lean",
         "| -1 => some rootC_scaled",
-        "| -1 => some rootB_scaled"
+        "| -1 => some rootB_scaled",
+        "Collides `-1` ternary branch tag with `rootB` in `def recoverCollisionBranch`"
     ],
     [
-        "M16_TRITSTREAM_MISALIGNED_ODIRECT_4095",
+        "M20_TRITSTREAM_MISALIGNED_ODIRECT_4095",
         "TritstreamProofs.lean",
-        "let off := if rem = 0 then 0 else 4096 - rem",
-        "let off := if rem = 0 then 0 else 4095 - rem"
+        "if rem = 0 then 0 else 4096 - rem",
+        "if rem = 0 then 0 else 4095 - rem",
+        "Corrupts 4096-byte page alignment arithmetic by 1 byte in `def safePageAlignOffset`"
     ],
     [
-        "M17_TRITSTREAM_NAN_LEAKS_ONE",
+        "M21_TRITSTREAM_NAN_LEAKS_ONE",
         "TritstreamProofs.lean",
         "| .nonFinite   => 0",
-        "| .nonFinite   => 1"
+        "| .nonFinite   => 1",
+        "Maps NaN/Inf cell to +1 instead of neutral 0 quarantine in `def quantizeCellSafe`"
     ],
     [
-        "M18_VAILPULSE_MERSENNE_GAP_COLLISION",
+        "M22_VAILPULSE_MERSENNE_GAP_COLLISION",
         "VailpulseProofs.lean",
         "def interFrameZeroGap  : Nat := 2 ^ 3 - 1 -- 7",
-        "def interFrameZeroGap  : Nat := 2 ^ 2 - 1 -- 3"
+        "def interFrameZeroGap  : Nat := 2 ^ 2 - 1 -- 3",
+        "Collapses `def interFrameZeroGap` from 7 to 3, colliding with inter-symbol zero gap"
     ],
     [
-        "M19_VAILPULSE_ANTIPODAL_SHIFT_4",
+        "M23_VAILPULSE_THERMOMETER_DIGIT6_DEFECT",
         "VailpulseProofs.lean",
-        "morseDigit5 ((d + 5) % 10) k",
-        "morseDigit5 ((d + 4) % 10) k"
+        "| 6 => if k < 1 then .neg else .pos",
+        "| 6 => if k < 2 then .neg else .pos",
+        "Perturbs digit-6 threshold in `def morseDigit5`, breaking `(d+5) mod 10` antipodal symmetry"
     ],
     [
-        "M20_VAILPULSE_UNBOUNDED_GOD_DEPTH_21",
+        "M24_VAILPULSE_UNBOUNDED_GOD_DEPTH_21",
         "VailpulseProofs.lean",
-        "else min maxGodDepth (1 + contradictionScore / threshold)",
-        "else min (maxGodDepth + 1) (1 + contradictionScore / threshold)"
+        "def maxGodDepth : Nat := 20",
+        "def maxGodDepth : Nat := 21",
+        "Raises `def maxGodDepth` fuel ceiling from 20 to 21 in recursive `runActLoop`"
+    ]
+]
+
+RUST_MUTANTS = [
+    [
+        "M25_RUST_FO_CCA2_BYPASS_CT_EQ",
+        "let valid = ct_eq(&ct_bytes, &ct_expected.to_bytes());",
+        "let valid = true;",
+        "Bypasses Fujisaki-Okamoto CCA2 ciphertext re-encryption check in `ternary_kem_decaps`"
+    ],
+    [
+        "M26_RUST_ALLOW_COMMITMENT_KEY_REUSE",
+        "if ct_eq(&next_commitment, &self.active_commitment) {\n            return Err(\"KEY_REUSE_FORBIDDEN\");\n        }",
+        "if false {\n            return Err(\"KEY_REUSE_FORBIDDEN\");\n        }",
+        "Disables single-use reveal-and-rotate key-reuse rejection in `HashCommittedIdentityAnchor`"
+    ],
+    [
+        "M27_RUST_DISABLE_DROP_ZEROIZATION",
+        "buf.fill(zero);",
+        "let _ = zero;",
+        "Removes memory wipe inside `zeroize_slice_bar`"
+    ],
+    [
+        "M28_RUST_BYPASS_PTQ_REMAINDER_GUARD",
+        "if idx >= guard_top_k {",
+        "if true {",
+        "Disables top-k PTQ boundary remainder mitigation in `audit_ptq_boundary_block`"
     ]
 ]
 
 
+def assert_target_inside_def_block(mid: str, fname: str, src: str, target: str) -> None:
+    idx = src.find(target)
+    assert idx >= 0, f"[{mid}] Target anchor missing in {fname}"
+    prefix = src[: idx + len(target)]
+    decls = list(
+        re.finditer(
+            r"^\s*(?:private\s+)?(def|abbrev|inductive|structure|theorem|lemma)\s+([A-Za-z0-9_'.]+)",
+            prefix,
+            flags=re.M,
+        )
+    )
+    assert decls, f"[{mid}] No enclosing declaration found in {fname}"
+    kind, name = decls[-1].group(1), decls[-1].group(2)
+    assert kind in ("def", "abbrev"), (
+        f"[{mid}] INVALID MUTANT: located inside `{kind} {name}` instead of a `def` specification!"
+    )
+
+
 def main() -> None:
+    lean_only = "--lean-only" in sys.argv
     lean_bin = os.environ.get("LEAN_EXE") or shutil.which("lean")
     if not lean_bin or not Path(lean_bin).exists():
         raise SystemExit("Set LEAN_EXE or add `lean` (v4.37.1) to PATH to execute live kernel mutation checks.")
+
     killed = 0
-    for mid, fname, target, replacement in LEAN_MUTANTS:
-        src = (LEAN_DIR / fname).read_text(encoding="utf-8")
-        assert target in src, f"{mid}: target anchor missing in {fname}"
-        mutated = src.replace(target, replacement, 1)
-        with tempfile.TemporaryDirectory() as tmpd:
-            mfile = Path(tmpd) / fname
+    with tempfile.TemporaryDirectory(prefix="some_minor_probs_mutants_") as tmpd:
+        tmp_path = Path(tmpd)
+        for mid, fname, target, replacement, _desc in LEAN_MUTANTS:
+            src = (LEAN_DIR / fname).read_text(encoding="utf-8")
+            assert_target_inside_def_block(mid, fname, src, target)
+            mutated = src.replace(target, replacement, 1)
+            mfile = tmp_path / f"{mid}_{fname}"
             mfile.write_text(mutated, encoding="utf-8")
             proc = subprocess.run([str(lean_bin), str(mfile)], capture_output=True, text=True)
-            assert proc.returncode != 0, f"SURVIVED MUTANT {mid}!"
+            assert proc.returncode != 0, f"SURVIVED LEAN MUTANT {mid}!"
             killed += 1
-            print(f"[KILLED] {mid:40s} ({fname})")
-    print(f"[MUTATION-PASS] {killed}/{len(LEAN_MUTANTS)} Lean 4 specification mutants killed (100.00%).")
+            print(f"[KILLED] {mid:42s} (Lean 4.37.1 def: {fname})")
+
+        cargo_bin = shutil.which("cargo")
+        if not lean_only:
+            if not cargo_bin or not (RUST_REF_DIR / "Cargo.toml").is_file():
+                raise SystemExit(
+                    "`cargo` not found on PATH for M25..M28 Safe-Rust verifier mutations. "
+                    "Install Rust 1.80+ or pass `--lean-only` to run only M01..M24 Lean 4 def mutants."
+                )
+            rust_sbx = tmp_path / "tritguard_ref_sbx"
+            (rust_sbx / "src").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(RUST_REF_DIR / "Cargo.toml", rust_sbx / "Cargo.toml")
+            orig_rs = (RUST_REF_DIR / "src" / "lib.rs").read_text(encoding="utf-8")
+            for mid, target, replacement, _desc in RUST_MUTANTS:
+                assert target in orig_rs, f"[{mid}] Target anchor missing in reference/tritguard_ref/src/lib.rs"
+                (rust_sbx / "src" / "lib.rs").write_text(orig_rs.replace(target, replacement, 1), encoding="utf-8")
+                proc = subprocess.run(
+                    [str(cargo_bin), "test", "--release", "--quiet"],
+                    cwd=str(rust_sbx),
+                    capture_output=True,
+                    text=True,
+                )
+                assert proc.returncode != 0, f"SURVIVED RUST MUTANT {mid}!"
+                killed += 1
+                print(f"[KILLED] {mid:42s} (Safe-Rust: reference/tritguard_ref)")
+            total = len(LEAN_MUTANTS) + len(RUST_MUTANTS)
+            print(f"[MUTATION-PASS] {killed}/{total} Lean 4 def + Safe-Rust verifier mutants killed (100.00%).")
+        else:
+            print(
+                f"[LEAN-ONLY-MUTATION-PASS] {killed}/{len(LEAN_MUTANTS)} Lean 4 def mutants killed (100.00%)."
+            )
 
 
 if __name__ == "__main__":

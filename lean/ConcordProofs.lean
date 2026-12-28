@@ -1,5 +1,7 @@
+set_option autoImplicit false
+
 /-
-  CONCORD v1.0 — Mechanized Formal Proofs in Lean 4.37.1 (Core Kernel Only, Zero `sorry`, Zero Custom Axioms)
+  CONCORD v1.1 — Mechanized Formal Proofs in Lean 4.37.1 (Core Kernel Only, Zero `sorry`, Zero Custom Axioms)
   Covers all formal results in:
     "CONCORD: Coincidence-Gated Multi-Channel Attestation, Zero-I/Q Subcarrier Coherence, and Quorum-Notarized Anti-Rollback Ledgers"
     - Section 3.1 (3-channel coincidence gate: 1,500 ms window, circular timing-cadence phase distance d_circ,
@@ -196,30 +198,108 @@ def coherenceScore (u mad4 : Nat) (m2 : Int) (wireSkewAbs : Nat) : Nat :=
 def isCleanFrame (c u mad4 : Nat) (m2 : Int) : Bool :=
   decide (900 ≤ c ∧ u ≤ 4 ∧ mad4 ≤ 24 ∧ m2.natAbs ≤ 24)
 
-/-- Lemma 2 (Part A — Exact Translation Invariance of `d_j`, `|d_j|`, `T`, and `tau_j` under `v'_j = v_j + Delta`):
-    Because sorting commutes with adding a constant `Delta` (`vSorted' k = vSorted k + Delta`),
-    `M'_2 = M_2 + 2 * Delta` and `d'_j = d_j` identically on all 64 subcarriers! -/
+/-- Executable integer insertion-sort operator proving sorting commutes identically with uniform `+ delta` shifts. -/
+def insertSortedInt (x : Int) : List Int → List Int
+  | [] => [x]
+  | y :: ys => if x ≤ y then x :: y :: ys else y :: insertSortedInt x ys
+
+def insertionSortInt : List Int → List Int
+  | [] => []
+  | x :: xs => insertSortedInt x (insertionSortInt xs)
+
+theorem insertSortedInt_add_const (x delta : Int) :
+    ∀ (ys : List Int),
+      insertSortedInt (x + delta) (ys.map (· + delta)) = (insertSortedInt x ys).map (· + delta)
+  | [] => rfl
+  | y :: ys => by
+      unfold insertSortedInt
+      dsimp [List.map]
+      by_cases hLe : x ≤ y
+      · have hLeShift : x + delta ≤ y + delta := by omega
+        simp [hLe, hLeShift]
+      · have hNotLeShift : ¬ (x + delta ≤ y + delta) := by omega
+        simp [hLe, hNotLeShift, insertSortedInt_add_const x delta ys]
+
+theorem insertionSortInt_map_add_const (delta : Int) :
+    ∀ (xs : List Int),
+      insertionSortInt (xs.map (· + delta)) = (insertionSortInt xs).map (· + delta)
+  | [] => rfl
+  | x :: xs => by
+      unfold insertionSortInt
+      dsimp [List.map]
+      rw [insertionSortInt_map_add_const delta xs, insertSortedInt_add_const x delta (insertionSortInt xs)]
+
+theorem insertionSortInt_length : ∀ (xs : List Int), (insertionSortInt xs).length = xs.length
+  | [] => rfl
+  | x :: xs => by
+      have hIns : ∀ (a : Int) (ys : List Int), (insertSortedInt a ys).length = ys.length + 1 := by
+        intro a ys
+        induction ys with
+        | nil => rfl
+        | cons b bs ih =>
+            unfold insertSortedInt
+            split <;> simp [ih]
+      unfold insertionSortInt
+      rw [hIns, insertionSortInt_length xs]
+      rfl
+
+def sortedSubcarrierAt (raw : Fin 64 → Int) (k : Fin 64) : Int :=
+  let rawList := (List.finRange 64).map raw
+  (insertionSortInt rawList).getD k.val 0
+
+theorem getD_map_add_const : ∀ (ls : List Int) (idx : Nat) (delta : Int),
+    idx < ls.length →
+    (ls.map (· + delta)).getD idx 0 = ls.getD idx 0 + delta
+  | [], _, _, hLt => by simp at hLt
+  | x :: _, 0, delta, _ => by simp [List.getD]
+  | _ :: xs, idx + 1, delta, hLt => by
+      simp only [List.length_cons] at hLt
+      simp only [List.map, List.getD, List.getElem?_cons_succ]
+      exact getD_map_add_const xs idx delta (by omega)
+
+theorem sortedSubcarrierAt_shift (v : Fin 64 → Int) (delta : Int) (k : Fin 64) :
+    sortedSubcarrierAt (fun j => v j + delta) k = sortedSubcarrierAt v k + delta := by
+  unfold sortedSubcarrierAt
+  dsimp only
+  have hMap : (List.finRange 64).map (fun j => v j + delta) =
+              ((List.finRange 64).map v).map (· + delta) := by
+    rw [List.map_map]; rfl
+  rw [hMap, insertionSortInt_map_add_const delta]
+  apply getD_map_add_const
+  rw [insertionSortInt_length, List.length_map, List.length_finRange]
+  exact k.isLt
+
+/-- Lemma 2 (Part A — Exact Translation Invariance Derived from Real `insertionSortInt` over 64 Subcarriers):
+    Sorting `(fun j => v j + delta)` via `insertionSortInt` yields `sortedSubcarrierAt v k + delta` for all `k`,
+    so `M'_2 = M_2 + 2 * Delta`, `d'_j = d_j`, and `tau'_j = tau_j` hold identically without hand-assuming `vSortedShift`! -/
 theorem lemma2_uniform_shift_invariance
-    (v vSorted : Fin 64 → Int) (delta : Int) :
+    (v : Fin 64 → Int) (delta : Int) :
     let vShift       : Fin 64 → Int := fun j => v j + delta
-    let vSortedShift : Fin 64 → Int := fun k => vSorted k + delta
+    let vSorted      : Fin 64 → Int := sortedSubcarrierAt v
+    let vSortedShift : Fin 64 → Int := sortedSubcarrierAt vShift
     doubledMedian64 vSortedShift = doubledMedian64 vSorted + 2 * delta ∧
     (∀ j : Fin 64, doubledDev64 vShift vSortedShift j = doubledDev64 v vSorted j) ∧
     (∀ (T : Nat) (j : Fin 64),
       hampelTrit T (doubledDev64 vShift vSortedShift j) = hampelTrit T (doubledDev64 v vSorted j)) := by
   dsimp only
+  have h31 := sortedSubcarrierAt_shift v delta ⟨31, by decide⟩
+  have h32 := sortedSubcarrierAt_shift v delta ⟨32, by decide⟩
   refine ⟨?_, ?_, ?_⟩
   · unfold doubledMedian64
-    dsimp only
+    rw [h31, h32]
     omega
   · intro j
     unfold doubledDev64 doubledMedian64
+    rw [h31, h32]
     dsimp only
     omega
   · intro T j
-    have hEq : doubledDev64 (fun i => v i + delta) (fun k => vSorted k + delta) j =
-               doubledDev64 v vSorted j := by
-      unfold doubledDev64 doubledMedian64; dsimp only; omega
+    have hEq : doubledDev64 (fun i => v i + delta) (sortedSubcarrierAt (fun i => v i + delta)) j =
+               doubledDev64 v (sortedSubcarrierAt v) j := by
+      unfold doubledDev64 doubledMedian64
+      rw [h31, h32]
+      dsimp only
+      omega
     rw [hEq]
 
 /-- Lemma 2 (Part B — Uniform Baseline-Shift Separation on Quiet Profile & Concrete `+18` Witness):
@@ -560,27 +640,45 @@ theorem theorem2_cover_violation_exhibits_channel_freeze :
     canExecuteContract everydayEcc brokenBackup true true = false := by
   decide
 
+def sharedWitnessBatchBytes (numInputs sigBytes hashBytes : Nat) : Nat :=
+  sigBytes + numInputs * hashBytes
+
+def unbatchedWitnessBytes (numInputs sigBytes : Nat) : Nat :=
+  numInputs * sigBytes
+
 /-- Theorem 3 (Cross-Input Batch PQC Witness Aggregation `> 94%` Byte Savings):
     Sharing one `5,777 B` stateless hash-based PQC signature across `m = 20` notarized inputs
     (with `32 B` per-input transcript-binding digests) cuts total witness footprint from `115,540 B`
     to `6,417 B` (`94.44%` reduction, `> 90%` savings) and saves bytes for every batch size `m >= 2`. -/
 theorem theorem3_batch_shared_witness_94pct_compression (m : Nat) (hm : 2 ≤ m) :
-    20 * 5777 = 115540 ∧
-    5777 + 20 * 32 = 6417 ∧
-    6417 * 100 < 115540 * 6 ∧
-    5777 + m * 32 < m * 5777 := by
+    unbatchedWitnessBytes 20 5777 = 115540 ∧
+    sharedWitnessBatchBytes 20 5777 32 = 6417 ∧
+    sharedWitnessBatchBytes 20 5777 32 * 100 < unbatchedWitnessBytes 20 5777 * 6 ∧
+    sharedWitnessBatchBytes m 5777 32 < unbatchedWitnessBytes m 5777 := by
+  unfold sharedWitnessBatchBytes unbatchedWitnessBytes
   refine ⟨by decide, by decide, by decide, ?_⟩
   omega
 
 end ConcordProofs
 
 #print axioms ConcordProofs.circPhaseDist_symm
+#print axioms ConcordProofs.circPhaseDist_wrap_around_witness
 #print axioms ConcordProofs.destructive_flag_forces_refusal
+#print axioms ConcordProofs.single_lane_commit_sync
 #print axioms ConcordProofs.lemma1_post_rejection_multilane_ratchet_synchrony
+#print axioms ConcordProofs.insertSortedInt_add_const
+#print axioms ConcordProofs.insertionSortInt_map_add_const
+#print axioms ConcordProofs.insertionSortInt_length
+#print axioms ConcordProofs.getD_map_add_const
+#print axioms ConcordProofs.sortedSubcarrierAt_shift
 #print axioms ConcordProofs.lemma2_uniform_shift_invariance
 #print axioms ConcordProofs.lemma2_baseline_shift_separation
+#print axioms ConcordProofs.lemma2_delta_plus_18_witness
 #print axioms ConcordProofs.table1_exact_record_byte_widths
+#print axioms ConcordProofs.countMask_union_inter
+#print axioms ConcordProofs.exists_witness_of_countMask_pos
 #print axioms ConcordProofs.quorum_intersection_pigeonhole
+#print axioms ConcordProofs.witness_seq_le_maxObserved
 #print axioms ConcordProofs.theorem1_whole_snapshot_rollback_fails_closed
 #print axioms ConcordProofs.theorem1_synchronize_one_rejoin_safety
 #print axioms ConcordProofs.theorem2_cover_condition_prevents_post_disablement_freeze

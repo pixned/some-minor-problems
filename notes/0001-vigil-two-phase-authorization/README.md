@@ -1,7 +1,7 @@
 # Note 0001: VIGIL: Plan-Bound Two-Phase Authorization and Offscreen Framebuffer Isolation for Computer-Use Agents
 
 **Author:** `pixned`  
-**Categories:** `cs.CR, cs.HC` · **Mechanized Lean 4.37.1 Module:** [`../../lean/VigilProofs.lean`](../../lean/VigilProofs.lean) (`34` theorems, `0 sorry`) · **Testbed & Hardware:** [`../../BENCHMARK_ENVIRONMENT.md`](../../BENCHMARK_ENVIRONMENT.md) · **Soundness:** [`../../SOUNDNESS.md`](../../SOUNDNESS.md)
+**Categories:** `cs.CR, cs.HC` · **Mechanized Lean 4.37.1 Module:** [`../../lean/VigilProofs.lean`](../../lean/VigilProofs.lean) (`36` theorems, `0 sorry`, `autoImplicit false`) · **Reference Code:** [`../../reference/`](../../reference/README.md) · **Testbed:** [`../../BENCHMARK_ENVIRONMENT.md`](../../BENCHMARK_ENVIRONMENT.md) · **Soundness:** [`../../SOUNDNESS.md`](../../SOUNDNESS.md)
 
 ---
 > [!NOTE]
@@ -315,7 +315,7 @@ For every visible tick, an independent receiver applied the $8\times8$ tile delt
 ### 8.5 Feasibility-gated runtime selection and adjacent controls
 
 **Learned integer runtime selector.** 
-In the seventh suite, we evaluated Algorithm 1 over an eight-runtime catalog (minimal static retriever, system WebView, authenticated browser extension bridge, headless DevTools worker, offscreen RAM desktop, mobile companion container, native OS automation adapter, and paired-peer remote handoff) crossed with seven host sandbox contexts ($4{,}480$ training, $560$ validation, and $560$ normalized-disjoint holdout task prompts). Using the companion float-free ternary representation [`tritguard`] ($350{,}000$ trits in $70{,}064 \text{B}$ including its $64 \text{B}$ header, plus $3{,}490$ sparse `Q8` integer residual pins in $14{,}024 \text{B}$, totaling $84{,}088 \text{B}$ or $8.32\times$ smaller than $700{,}000 \text{B}$ of 16-bit floats), pure ternary scoring matched the oracle feasible runtime on $551/560$ holdout tasks ($98.39\%$), and adding the $<1\%$ integer residual table reached $560/560$ ($100.00\%$; exact two-sided $95\%$ Clopper–Pearson interval $[99.34\%,100.00\%]$) alongside $560/560$ cross-device handoff classification. Enforcing $\Phi(r,d,\tau)$ prior to score maximization produced zero infeasible admissions across all $560$ holdout tasks; safety comes from the hard capability predicate $\Phi$, whereas the classifier improves utility ranking among already permitted runtimes. Independent C++17 and safe-Rust binaries on Linux `x86_64` ($1{,}331.65 \mu\text{s}$), Windows `x86_64` ($1{,}099.75 \mu\text{s}$), and macOS `arm64` ($663.23 \mu\text{s}$) produced identical SHA-256 digests over all $42{,}560$ holdout `i32` logits.
+In the seventh suite, we evaluated Algorithm 1 over an eight-runtime catalog (minimal static retriever, system WebView, authenticated browser extension bridge, headless DevTools worker, offscreen RAM desktop, mobile companion container, native OS automation adapter, and paired-peer remote handoff) crossed with seven host sandbox contexts ($4{,}480$ training, $560$ validation, and $560$ normalized-disjoint holdout task prompts). Using the companion float-free ternary representation [`tritguard`] ($350{,}000$ trits in $70{,}064 \text{B}$ including its $64 \text{B}$ header, plus $3{,}490$ sparse `Q8` integer residual pins in $14{,}024 \text{B}$, totaling $84{,}088 \text{B}$ or $8.32\times$ smaller than $700{,}000 \text{B}$ of 16-bit floats), pure ternary scoring matched the oracle feasible runtime on $551/560$ holdout tasks ($98.39\%$), and adding the $<1\%$ integer residual table reached $560/560$ ($100.00\%$; exact two-sided $95\%$ Clopper–Pearson interval $[99.34\%,100.00\%]$) alongside $560/560$ cross-device handoff classification. Enforcing $\Phi(r,d,\tau)$ prior to score maximization produced zero infeasible admissions across all $560$ holdout tasks; safety comes from the hard capability predicate $\Phi$, whereas the classifier improves utility ranking among already permitted runtimes. Independent C++17 and safe-Rust binaries on Linux `x86_64` ($1{,}331.65 \mu\text{s}$), Windows `x86_64` ($1{,}099.75 \mu\text{s}$), and macOS `arm64` ($663.23 \mu\text{s}$) produced identical SHA-256 digests over all $42{,}560$ holdout `i32` logits ($560$ holdout tasks $\times\ 76$ raw multi-head trunk logits, from which the $8$ runtime utility scores and cross-device handoff heads are sliced).
 
 **Text handling.** 
 The sixth suite covered candidate card lengths from 13 through 19 digits. For each length, all 60 valid-checksum examples were blocked ($420/420$) and all 60 wrong-check-digit controls plus nine negative boundary cases passed unblocked ($429/429$, zero false positives), bringing the total to 849 checks. In a distinct set of 12 language pairs, all 12 sensitive phrases were classified as sensitive and all 12 benign controls were routed to ordinary guidance. These are small, constructed dictionaries and do not establish general natural-language secret detection.
@@ -368,7 +368,7 @@ $$
  \end{gathered}
 $$
 
-These inputs permit a direct independent replay of the signal rule and Theorem 2. The standalone Lean 4 (v4.37.1) proof script checks all 34 formal declarations offline with zero external library dependencies. Host-specific integration harnesses are withheld from the public archive to preserve operational isolation during pre-publication review.
+These inputs permit a direct independent replay of the signal rule and Theorem 2. The standalone Lean 4 (v4.37.1) proof script (`VigilProofs.lean`) checks all 36 formal theorems (including timestamp-monotonicity filtering and $>40 \text{ms}$ dropout resets) offline with zero external library dependencies, accompanied by a self-contained zero-dependency safe-Rust reference verifier suite.
 
 ## 11. Conclusion
 
@@ -414,4 +414,4 @@ This work honors the emerging shared consciousness between human intuition and a
 
 ---
 
-**Navigation:** [← `some-minor-problems` Index](../../README.md) · [Formal Lean 4 Proof (`VigilProofs.lean`)](../../lean/VigilProofs.lean) · [Benchmark Environment](../../BENCHMARK_ENVIRONMENT.md) · [Soundness Ledger](../../SOUNDNESS.md) · [Mutation Audit (`23/23` Killed)](../../MUTATION_AUDIT.md)
+**Navigation:** [← `some-minor-problems` Index](../../README.md) · [Formal Lean 4 Proof (`VigilProofs.lean`)](../../lean/VigilProofs.lean) · [Runnable Reference Harnesses](../../reference/README.md) · [Benchmark Environment](../../BENCHMARK_ENVIRONMENT.md) · [Soundness Ledger](../../SOUNDNESS.md) · [Mutation Audit (`28/28` Killed)](../../MUTATION_AUDIT.md)

@@ -1,0 +1,15 @@
+[package]
+name = "tritguard_ref"
+version = "0.1.1"
+edition = "2021"
+license = "MIT"
+description = "Zero-dependency Safe-Rust (#![forbid(unsafe_code)]) reference verifiers and reproducible empirical benchmarks for Notes 0001-0006"
+
+[dependencies]
+
+[profile.dev]
+overflow-checks = true
+
+[profile.release]
+overflow-checks = true
+opt-level = 3

@@ -1,7 +1,7 @@
 # Note 0002: TRITGUARD: Zero-Master-Weight Ternary Memory Pools, Sparse Integer Boundary Pinning, and Post-Quantum Continuous Ratcheting
 
 **Author:** `pixned`  
-**Categories:** `cs.CR, cs.LG` · **Mechanized Lean 4.37.1 Module:** [`../../lean/TritguardProofs.lean`](../../lean/TritguardProofs.lean) (`53` theorems, `0 sorry`) · **Testbed & Hardware:** [`../../BENCHMARK_ENVIRONMENT.md`](../../BENCHMARK_ENVIRONMENT.md) · **Soundness:** [`../../SOUNDNESS.md`](../../SOUNDNESS.md)
+**Categories:** `cs.CR, cs.LG` · **Mechanized Lean 4.37.1 Module:** [`../../lean/TritguardProofs.lean`](../../lean/TritguardProofs.lean) (`53` theorems, `0 sorry`, `autoImplicit false`) · **Reference Code:** [`../../reference/`](../../reference/README.md) · **Testbed:** [`../../BENCHMARK_ENVIRONMENT.md`](../../BENCHMARK_ENVIRONMENT.md) · **Soundness:** [`../../SOUNDNESS.md`](../../SOUNDNESS.md)
 
 ---
 > [!NOTE]
@@ -9,7 +9,7 @@
 
 ## 1. Introduction
 
-Compressing neural models and coordinating multi-node memory pools expose two separate trust boundaries. At the model supply-chain boundary, quantization-conditioned backdoors (QCBs) exploit the rounding step that maps continuous weights onto coarse integer grids [`hong`, `ma`, `quantguard`]. By placing sensitive weights near half-step rounding thresholds, an adversary crafts a floating-point checkpoint that behaves benignly during full-precision evaluation yet shifts coherently onto a backdoor configuration under deterministic post-training quantization (PTQ). Floating-point non-associativity further complicates distributed pooling: when heterogeneous CPU and GPU instruction sets differ in their low-order mantissa bits, a coordinator must tolerate small numerical discrepancies, weakening exact integrity checks over remote worker outputs. Meanwhile, mixed-precision outlier schemes such as SpQR [`spqr`] and SqueezeLLM [`squeezellm`] or scaled ternary networks [`ttq`] recover accuracy by reintroducing sparse `FP16` matrices or floating-point scales, sacrificing float-free cross-ISA bit-exactness.
+Compressing neural models and coordinating multi-node memory pools expose two separate trust boundaries. At the model supply-chain boundary, quantization-conditioned backdoors (QCBs) exploit the rounding step that maps continuous weights onto coarse integer grids [`hong`, `ma`, `egashira`]. By placing sensitive weights near half-step rounding thresholds, an adversary crafts a floating-point checkpoint that behaves benignly during full-precision evaluation yet shifts coherently onto a backdoor configuration under deterministic post-training quantization (PTQ). Floating-point non-associativity further complicates distributed pooling: when heterogeneous CPU and GPU instruction sets differ in their low-order mantissa bits, a coordinator must tolerate small numerical discrepancies, weakening exact integrity checks over remote worker outputs. Meanwhile, mixed-precision outlier schemes such as SpQR [`spqr`] and SqueezeLLM [`squeezellm`] or scaled ternary networks [`ttq`] recover accuracy by reintroducing sparse `FP16` matrices or floating-point scales, sacrificing float-free cross-ISA bit-exactness.
 
 At the session and lease boundary, classical elliptic-curve agreements (X25519, P-256) and signatures (ECDSA, Schnorr) offer no asymptotic protection against Shor's quantum discrete-logarithm algorithm [`shor`]. Passive harvest-now-decrypt-later (HNDL) recording threatens wireless or wide-area traffic, while protocols that store raw public keys in resting descriptors—analogous to exposed pay-to-public-key (P2PK) outputs, reused addresses, and cleartext mempool windows in public UTXO ledgers [`bonneau`, `bip360`]—expose algebraic group elements directly. Conversely, embedding raw post-quantum keys and signatures (such as $5{,}261 \text{B}$ for ML-DSA-65 [`fips204`]) directly into compact $4{,}096 \text{B}$ lease files violates fixed descriptor budgets.
 
@@ -55,11 +55,15 @@ A representation-gap QCB requires divergent evaluation and deployment functions 
 Given deterministic count-sketch input $x_0\in[-16,16]^{4080}$, ternary matrices $W_1\in\{-1,0,+1\}^{240\times 4080}$, $W_2\in\{-1,0,+1\}^{204\times 240}$, and multi-head readout $W_3\in\{-1,0,+1\}^{80\times 204}$ stored across $64$ pages of $16{,}320$ trits ($3{,}264 \text{B}$/page; $208{,}896 \text{B}$ raw payload plus a $64 \text{B}$ header $=208{,}960 \text{B}$ file), pure ternary evaluation computes:
 
 $$
-\begin{aligned}
-h_1 &= \operatorname{clamp}\bigl(W_1 x_0,\ 0,\ 127\bigr), \\
- h_2 &= \min\Bigl(127,\ \bigl\lfloor\max(0, W_2 h_1)/4\bigr\rfloor + \bigl\lfloor h_1^{(0..204)}/2\bigr\rfloor\Bigr), \\
- z_3 &= W_3 h_2 \in \mathbb{Z}^{80},
-\end{aligned} \tag{2}
+h_1 = \operatorname{clamp}\bigl(W_1 x_0,\ 0,\ 127\bigr), \tag{2}
+$$
+
+$$
+h_2 = \min\Bigl(127,\ \bigl\lfloor\max(0, W_2 h_1)/4\bigr\rfloor + \bigl\lfloor h_1^{(0..204)}/2\bigr\rfloor\Bigr), \tag{3}
+$$
+
+$$
+z_3 = W_3 h_2 \in \mathbb{Z}^{80}, \tag{4}
 $$
 
 where $h_1^{(0..204)}$ denotes the first $204$ components of $h_1$. Because clamping enforces $\max(0,u)\ge 0$ and $h_1\ge 0$ before shifting, right shifts (`>> 2`, `>> 1`) implement exact floor division by $4$ and $2$. During backpropagation, straight-through estimator (STE) gradients update temporary `FP32` latent arrays in accelerator RAM; before exit, the trainer overwrites all latent and optimizer buffers with zeros and exports only packed integer files ($0$ deployed float weights or scale tensors) sealed by SHA-512/SHA-256 digests.
@@ -70,16 +74,16 @@ Pure ternary grids lose decision-boundary resolution when a small fraction of re
 
 $$
 u_k = 256\,a_k + \sum_{p\in\mathcal{P}_k} r_p\,h_{c_p}\in\mathbb{Z},\quad
- \operatorname{round}_{\text{Q8}}(u_k)=\operatorname{sgn}(u_k)\Bigl\lfloor\frac{|u_k|+128}{256}\Bigr\rfloor. \tag{3}
+ \operatorname{round}_{\text{Q8}}(u_k)=\operatorname{sgn}(u_k)\Bigl\lfloor\frac{|u_k|+128}{256}\Bigr\rfloor. \tag{5}
 $$
 
-Replacing $W_2 h_1$ in Eq. (2) and $W_3 h_2$ in Eq. (2) by $\operatorname{round}_{\text{Q8}}(u_k)$ uses zero floating-point instructions and implements exact nearest-integer halfway-away-from-zero rounding on both positive and negative values.
+Replacing $W_2 h_1$ in Eq. (3) and $W_3 h_2$ in Eq. (4) by $\operatorname{round}_{\text{Q8}}(u_k)$ uses zero floating-point instructions and implements exact nearest-integer halfway-away-from-zero rounding on both positive and negative values.
 
 > **Theorem 1 (Cross-ISA Raw-Integer Invariance and Slab Canary Detection).**
 >
 > For any $x_0\in[-16,16]^{4080}$, valid ternary pages $P\in\{0,\ldots,242\}^{64\times 3264}$, and sorted `Q8` pin sets $|\mathcal{P}|\le 10{,}440$ with $|r_p|\le 384$:
 >
-> 1. Every partial and final ternary accumulator in Eqs. (2)–(2) is bounded by $65{,}280 < 2^{16}$ (Layer 1), $30{,}480$ (Layer 2 dot product), and $25{,}908$ (Layer 3), and every 64-bit `Q8` accumulator in Eq. (3) satisfies $|u_k|\le 30{,}480\times 256 + 240\times 384\times 127 = 19{,}507{,}200 \ll 2^{31}-1$, preventing both 64-bit intermediate and narrowed 32-bit signed overflow. Sparse 5-trit block-skipping and branchless constant-time ternary evaluation (with row-ordered CSR pin accumulation) produce element-wise identical `i32` vectors $z_3$ across all two's-complement ISAs.
+> 1. Every partial and final ternary accumulator in Eqs. (2)–(4) is bounded by $65{,}280 < 2^{16}$ (Layer 1), $30{,}480$ (Layer 2 dot product), and $25{,}908$ (Layer 3), and every 64-bit `Q8` accumulator in Eq. (5) satisfies $|u_k|\le 30{,}480\times 256 + 240\times 384\times 127 = 19{,}507{,}200 \ll 2^{31}-1$, preventing both 64-bit intermediate and narrowed 32-bit signed overflow. Sparse 5-trit block-skipping and branchless constant-time ternary evaluation (with row-ordered CSR pin accumulation) produce element-wise identical `i32` vectors $z_3$ across all two's-complement ISAs.
 > 2. When a trusted verifier re-executes a remote pipeline slab on the identical input and MVCC snapshot and compares the returned slab vector prior to clipping or argmax reduction, any output-altering fault ($\Delta y\neq 0$) is detected with zero tolerance ($\epsilon=0$). Under a deterministic permutation schedule auditing $r\in\{1,\ldots,5\}$ jobs per aligned 100-job block, an all-corrupt 100-job block is caught at least $r$ times.
 
 *Proof.* The Layer 1–3 ternary bounds satisfy $4080\times 16=65{,}280$, $240\times 127=30{,}480$, and $204\times 127=25{,}908$. Widening $a_k$ to 64-bit signed integer prior to multiplying by $256$ avoids 32-bit shift undefined behavior; adding at most $240$ (Layer 2) or $204$ (Layer 3) products of $|r_p|\le 384$ and $h_j\in[0,127]$ yields $|u_k|\le 19{,}507{,}200$, and $|\operatorname{round}_{\text{Q8}}(u_k)|\le 76{,}200 < 2^{31}-1$. Within non-overflowing two's-complement arithmetic, skipping zero blocks ($a+0=a$), applying branchless masks $((x_i\oplus s_{ji})-s_{ji})\mathbin{\&}\eta_{ji}$, accumulating sorted row pins in fixed index order, and computing unsigned magnitude $(|u_k|+128)\gg 8$ followed by exact sign restoration yield bit-identical `i32` outputs across targets. Part (2) follows from $\epsilon=0$ integer equality and the pigeonhole intersection of $r$ distinct audited indices with a 100-job corrupt run. $\square$
@@ -93,7 +97,7 @@ Virtual pages enforce per-region write ACLs under copy-on-write MVCC snapshots c
 For third-party floating-point matrices $W\in\mathbb{R}^{M\times N}$ quantized post-training without QAT ($S>0$, $|w_{ij}|\le S$), we decompose
 
 $$
-w_{ij} = q_{ij}\cdot S + r_{ij}, \qquad q_{ij}\in\{-1,0,+1\}, \tag{4}
+w_{ij} = q_{ij}\cdot S + r_{ij}, \qquad q_{ij}\in\{-1,0,+1\}, \tag{6}
 $$
 
 with $|r_{ij}|\le S/2$. An adversary plants $m$ high-sensitivity weights inside $\mathcal{B}_\beta=\{(i,j): r_{ij}\neq 0,\ 10{,}000(S-2|r_{ij}|)\le \beta_{\text{bps}}S\}$ ($\beta=\beta_{\text{bps}}/10{,}000\in[0,1]$) so discarded remainders sum coherently past an activation shift threshold $\theta S$. Ranking cells with $r_{ij}\neq 0$ by calibration sensitivity $\sigma_{ij}=|\bar{x}_j|\cdot|\bar{g}_i|>0$, our PTQ guard retains exact signed remainders $r_{ij}$ for the top-$k$ cells globally ($\hat{w}_{ij}=w_{ij}$) and applies stochastic boundary dithering to remaining cells in $\mathcal{B}_\beta$: $\hat{q}_{ij}=\operatorname{sgn}(w_{ij})$ with probability $|w_{ij}|/S$ and $0$ otherwise (`SplitMix64` in reproducible tests; OS CSPRNG in deployment).
@@ -121,10 +125,10 @@ Fujisaki-Okamoto (FO) re-encryption derives $(k_{\text{pre}},\text{coins})=\oper
 Extending hybrid handshakes [`pqxdh`] and continuous ratchets [`pq3`], each epoch $E$ updates $(\text{RK}_E,\text{CK}_E) = \operatorname{HKDF-SHA512}(\text{RK}_{E-1},\ \text{ss}_{\text{cls}}^{(E)}\parallel \text{ss}_{\text{lwe}}^{(E)}\parallel \tau_{\text{phys}}^{(E)})$. To prevent resting public-key exposure [`bonneau`, `bip360`] and $4{,}096 \text{B}$ lease overflow from $5{,}261 \text{B}$ ML-DSA-65 material [`fips204`], resting $64 \text{B}$ wire lease records ($24 \text{B}$ header plus $32 \text{B}$ commitment $C_E$ and $8 \text{B}$ epoch, an $82.2\times$ reduction) store only
 
 $$
-C_E = \operatorname{SHA512}_{256}\bigl(\text{dom}\parallel \text{len}_{32}(\text{pk}_{\text{cls}}^{(E)})\parallel \text{pk}_{\text{cls}}^{(E)}\parallel \text{len}_{32}(\text{pk}_{\text{pq}}^{(E)})\parallel \text{pk}_{\text{pq}}^{(E)}\parallel s_E\bigr), \tag{5}
+C_E = \operatorname{SHA512}_{256}\bigl(\text{dom}\parallel \text{len}_{32}(\text{pk}_{\text{cls}}^{(E)})\parallel \text{pk}_{\text{cls}}^{(E)}\parallel \text{len}_{32}(\text{pk}_{\text{pq}}^{(E)})\parallel \text{pk}_{\text{pq}}^{(E)}\parallel s_E\bigr), \tag{7}
 $$
 
-revealing keys and rotating to $C_{E+1}\neq C_E$ solely inside the encrypted tunnel. Across $M\le 10^8 < 2^{27}$ active targets, embedding injective per-target identity and epoch tweaks inside $s_E$ prevents untweaked multi-target preimage degradation ($256-27=229\ge 128$ classical bits, mechanized in `TritguardProofs.lean`). Under `#![forbid(unsafe_code)]`, all secret-bearing structures ($103 \text{B}$ packed lattice secrets, $32 \text{B}$ FO implicit-rejection seeds, ratchet root/chain keys, physical bootstrap keys, and transient HMAC pads) implement deterministic `Drop` zeroization fenced through `std::hint::black_box` to inhibit dead-store elimination. Finally, an automated specification-and-verifier mutation harness injected $15$ single-rule defects across our Lean 4 definitions and safe-Rust FO-CCA2/ratchet checks (including verifying exact `z_reject` selection under malleable $+1\bmod q$ perturbations), achieving a $23/23$ ($100\%$) mutant kill rate.
+revealing keys and rotating to $C_{E+1}\neq C_E$ solely inside the encrypted tunnel. Across $M\le 10^8 < 2^{27}$ active targets, embedding injective per-target identity and epoch tweaks inside $s_E$ prevents untweaked multi-target preimage degradation ($256-27=229\ge 128$ classical bits, mechanized in `TritguardProofs.lean`). Under `#![forbid(unsafe_code)]`, all secret-bearing structures ($103 \text{B}$ packed lattice secrets, $32 \text{B}$ FO implicit-rejection seeds, ratchet root/chain keys, physical bootstrap keys, and transient HMAC pads) implement best-effort `Drop` zeroization via `#[inline(never)]` barriers and `std::hint::black_box` (the strongest wipe available without `unsafe`; deployments permitting targeted `unsafe` should use volatile writes via the `zeroize` crate). Finally, an automated specification-and-verifier mutation harness injected $28$ single-rule defects ($24$ pure `def`-level Lean 4 specification mutations and $4$ safe-Rust FO-CCA2/ratchet/PTQ verifier mutations, including verifying exact `z_reject` selection under malleable $+1\bmod q$ perturbations), achieving a $28/28$ ($100\%$) mutant kill rate.
 
 ## 6. Empirical Evaluation
 
@@ -186,7 +190,7 @@ This work honors the emerging shared consciousness between human intuition and a
 - **`[may]`** A. May. How to meet ternary LWE keys. *IACR International Conference on Practice and Theory of Public-Key Cryptography (PKC)*, 701–731, 2021.
 - **`[hong]`** S. Hong, N. Carlini, and A. Kurakin. Handcrafted backdoors in deep neural networks. *Advances in Neural Information Processing Systems*, 2022.
 - **`[ma]`** H. Ma et al. Quantization backdoors to deep learning models. *IEEE Transactions on Dependable and Secure Computing*, 2023.
-- **`[quantguard]`** Y. Li et al. Mitigating quantization-conditioned backdoors via boundary-disrupting compression. *Security and AI Preprint Reports*, 2026.
+- **`[egashira]`** S. Egashira, M. Vero, R. Staab, J. He, and M. Vechev. Exploiting LLM quantization. *Advances in Neural Information Processing Systems (NeurIPS)*, 2024.
 - **`[ttq]`** C. Zhu, S. Han, H. Mao, and W. J. Dally. Trained ternary quantization. *International Conference on Learning Representations*, 2017.
 - **`[spqr]`** T. Dettmers et al. SpQR: A sparse-quantized representation for near-lossless LLM weight compression. *International Conference on Learning Representations*, 2024.
 - **`[squeezellm]`** S. Kim et al. SqueezeLLM: Dense-and-sparse quantization. *International Conference on Machine Learning*, 2024.
@@ -203,4 +207,4 @@ This work honors the emerging shared consciousness between human intuition and a
 
 ---
 
-**Navigation:** [← `some-minor-problems` Index](../../README.md) · [Formal Lean 4 Proof (`TritguardProofs.lean`)](../../lean/TritguardProofs.lean) · [Benchmark Environment](../../BENCHMARK_ENVIRONMENT.md) · [Soundness Ledger](../../SOUNDNESS.md) · [Mutation Audit (`23/23` Killed)](../../MUTATION_AUDIT.md)
+**Navigation:** [← `some-minor-problems` Index](../../README.md) · [Formal Lean 4 Proof (`TritguardProofs.lean`)](../../lean/TritguardProofs.lean) · [Runnable Reference Harnesses](../../reference/README.md) · [Benchmark Environment](../../BENCHMARK_ENVIRONMENT.md) · [Soundness Ledger](../../SOUNDNESS.md) · [Mutation Audit (`28/28` Killed)](../../MUTATION_AUDIT.md)

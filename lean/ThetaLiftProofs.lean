@@ -1,3 +1,5 @@
+set_option autoImplicit false
+
 /-
   ThetaLiftProofs.lean — Mechanized Formal Proofs in Lean 4.37.1 (Core Kernel Only, Zero `sorry`, Zero Custom Axioms)
   Formalizes the discrete algebraic foundation of `ThetaLift`:
@@ -173,11 +175,11 @@ theorem single_theta_step_3adic_divisibility (f : Trit → Int) (dir : SignDir) 
 /-- Vector of `m` ternary coordinates representing an `m`-layer / `m`-coordinate chain domain. -/
 inductive TritVec : Nat → Type where
   | nil  : TritVec 0
-  | cons : Trit → TritVec m → TritVec (m + 1)
+  | cons {m : Nat} : Trit → TritVec m → TritVec (m + 1)
 
 inductive DirVec : Nat → Type where
   | nil  : DirVec 0
-  | cons : SignDir → DirVec m → DirVec (m + 1)
+  | cons {m : Nat} : SignDir → DirVec m → DirVec (m + 1)
 
 /-- Chained `m`-step scaled Theta-difference lift across `{-1, 0, +1}^m`. -/
 def chainedThetaScale6 : {m : Nat} → (TritVec m → Int) → DirVec m → Int
@@ -367,14 +369,19 @@ theorem sylvester_2x2_integer_positivity (a b c x y : Int)
     have hTerm2Pos : 0 < 4 * (a * c - b * b) * (y * y) := Int.mul_pos h4Pos hyPos
     omega
 
-#print axioms no_nontrivial_derivation_on_int
-#print axioms theta_chebyshev3_orthogonality
-#print axioms theta_exact_integer_reconstruction_scale6
-#print axioms theta_parseval_scale6
-#print axioms chained_theta_3adic_multiplicity
-#print axioms product_formula_vanishing_trap
-#print axioms isqrt_scale_spec
-#print axioms coupled_theta_lift_escapes_first_order_saddle
-#print axioms sylvester_2x2_integer_positivity
 
 end ThetaLiftProofs
+
+#print axioms ThetaLiftProofs.derivation_one_eq_zero
+#print axioms ThetaLiftProofs.derivation_nat_eq_zero
+#print axioms ThetaLiftProofs.no_nontrivial_derivation_on_int
+#print axioms ThetaLiftProofs.theta_chebyshev3_orthogonality
+#print axioms ThetaLiftProofs.theta_exact_integer_reconstruction_scale6
+#print axioms ThetaLiftProofs.theta_parseval_scale6
+#print axioms ThetaLiftProofs.theta_spectral_energy_nonneg
+#print axioms ThetaLiftProofs.single_theta_step_3adic_divisibility
+#print axioms ThetaLiftProofs.chained_theta_3adic_multiplicity
+#print axioms ThetaLiftProofs.product_formula_vanishing_trap
+#print axioms ThetaLiftProofs.isqrt_scale_spec
+#print axioms ThetaLiftProofs.coupled_theta_lift_escapes_first_order_saddle
+#print axioms ThetaLiftProofs.sylvester_2x2_integer_positivity
