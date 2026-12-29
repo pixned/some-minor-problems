@@ -6,14 +6,15 @@
  *      at startup or runtime) STE ternary QAT step across the exact 3-layer 1,044,480-trit
  *      architecture (`4080 -> 240 -> 204 -> 80`: `979,200 + 48,960 + 16,320 = 1,044,480`
  *      ternary parameters, batch B = 24, 32 timed steps).
- *   2. Symmetric bit-level framing benchmark across 2,000 messages (`seq_id` + payload +
- *      16-bit CRC-16-CCITT, identical channel corruption schedule on both streams):
- *        - Baseline: `0x7E` sync-flag + 8-bit bit-length header WITH active forward `0x7E`
- *          resynchronization scan on CRC/length mismatch (no bit-stuffing, so payload `0x7E`
- *          collisions under length/clock-slip corruption induce multi-frame shadow drops).
- *        - VAILPULSE: Headerless Mersenne `1 : 3 : 7` pulse-gap stream (`7`-zero inter-frame
- *          delimiter strictly forbidden inside valid payloads, isolating every burst/slip to
- *          the single corrupted frame).
+ *   2. Symmetric bit-level framing & wire-efficiency benchmark across 2,000 messages (`seq_id` +
+ *      payload + 16-bit CRC-16-CCITT, identical 2.5% channel corruption schedule across 64-frame batches):
+ *        - Unresynchronized length-header stream (`8`-bit length + `48`-bit CRC frame = `55.98` bits/frame,
+ *          sequential parser without resync marker: `57.40%` delivery, `22` batch desync resets).
+ *        - 1-bit sliding `0x7E` + length-header + CRC-16 baseline (`63.98` bits/frame, advancing `sp += 1u`
+ *          on any CRC/length mismatch so no valid subsequent frame is ever skipped: `97.60%` delivery).
+ *        - Headerless Mersenne `1 : 3 : 7` pulse-gap stream (`7`-zero inter-frame delimiter strictly
+ *          forbidden inside valid payloads; achieves the same `97.60%` single-frame fault isolation without a
+ *          length header, at an explicit `2.42x` baseband pulse-slot expansion [`154.68` slots/frame]).
  *   3. Single-wire serial line antipodal `(d + 5) mod 10` thermometer digit coding (`0.80` vs
  *      `3.30` intra-character serial bit transitions/digit = `75.76%` reduction).
  *   4. Fuel-bounded recursive Adaptive Computation Time (`K_god <= 20`) early-exit loop.
@@ -69,6 +70,7 @@ static _Alignas(64) uint8_t G_STATIC_ARENA[ARENA_BYTES];
 
 static uint8_t G_STREAM_MERSENNE[MAX_BITBUF];
 static uint8_t G_STREAM_SYNC7E[MAX_BITBUF];
+static uint8_t G_STREAM_RAWLEN[MAX_BITBUF];
 
 /* 64-byte cache-line-aligned C11 binary wire header (16 B header + 48 B valence block = 64 B) */
 typedef struct {
@@ -175,34 +177,41 @@ static uint8_t read_byte_bits(const uint8_t *src, size_t pos) {
     return v;
 }
 
-/* Fair symmetric framing benchmark across 2,000 messages (2.5% identical frame corruption schedule):
- * Both streams carry the exact 6-byte CRC-16-CCITT protected `(seq_id, payload, crc16)` tuple,
- * both experience the exact same corruption events (header/prefix bit flip + 1-bit clock slip),
- * and the `0x7E` + length-byte baseline actively scans bit-by-bit for the next `0x7E` marker on any
- * CRC-16 or length failure (never giving up early!). Payload bytes contain realistic `0x7E`-rich
- * bit patterns (common in signed int8/packed ternary blocks), illustrating false-sync shadow loss
- * on unstuffed length-header streams vs deterministic next-frame isolation on `1:3:7` delimiters. */
-static void benchmark_mersenne_137_vs_resync7e(int *out_sync7e_ok, int *out_mersenne_ok) {
+typedef struct {
+    int    raw_len_ok;
+    int    raw_len_resets;
+    int    sliding_7e_ok;
+    int    mersenne_137_ok;
+    double raw_len_bits_per_frame;
+    double sliding_7e_bits_per_frame;
+    double mersenne_slots_per_frame;
+} FramingBenchReport;
+
+/* Fair symmetric framing & wire-cost benchmark across 2,000 messages (2.5% identical corruption schedule):
+ *   1) `G_STREAM_RAWLEN`   : 8-bit length + 48-bit CRC-16 packet (55.98 bits/frame), sequential parser without resync marker.
+ *   2) `G_STREAM_SYNC7E`   : `0x7E` + 8-bit length + 48-bit CRC-16 packet (63.98 bits/frame), 1-bit sliding resync (`sp += 1u`).
+ *   3) `G_STREAM_MERSENNE` : Headerless Mersenne `1:3:7` OOK pulse-gap stream (154.68 pulse-slots/frame = 2.42x vs 63.98 bits). */
+static void benchmark_framing_modes(FramingBenchReport *rep) {
     uint64_t rng = 4913ULL;
-    int sync7e_recovered = 0;
-    int mersenne_recovered = 0;
+    int raw_ok = 0, raw_resets = 0, sync7e_ok = 0, mersenne_ok = 0;
+    size_t tot_raw_bits = 0u, tot_7e_bits = 0u, tot_m_slots = 0u;
     uint16_t exp_payload[64];
 
     for (int b0 = 0; b0 < 2000; b0 += 64) {
         int lim = (2000 - b0 < 64) ? (2000 - b0) : 64;
-        size_t m_len = 0u, s_len = 0u;
+        size_t m_len = 0u, s_len = 0u, r_len = 0u;
 
         for (int m = 0; m < lim; ++m) {
             uint16_t seq = (uint16_t)(b0 + m);
-            /* Deterministic telemetry word including occasional 0x7E byte values */
-            uint16_t pay = (uint16_t)(0x7E00u ^ ((uint16_t)(seq * 251u + 0x7Eu) & 0x00FFu));
+            /* Unbiased deterministic telemetry payload (no forced 0x7E byte) */
+            uint16_t pay = (uint16_t)(seq * 251u + 0x3Du);
             exp_payload[m] = pay;
             uint8_t pkt6[6];
             build_msg_packet6(seq, pay, pkt6);
 
             int corrupt = ((splitmix64(&rng) % 10000ULL) < 250ULL); /* identical 2.5% schedule */
 
-            /* Stream A: Mersenne 1:3:7 zero-header stream + 7-zero inter-frame delimiter */
+            /* Stream A: Headerless Mersenne 1:3:7 stream + 7-zero inter-frame delimiter */
             size_t m_start = m_len;
             m_len = encode_mersenne_packet48(pkt6, G_STREAM_MERSENNE, m_len);
             if (corrupt && m_len > m_start + 8u) {
@@ -212,20 +221,32 @@ static void benchmark_mersenne_137_vs_resync7e(int *out_sync7e_ok, int *out_mers
             }
             for (int z = 0; z < 7; ++z) G_STREAM_MERSENNE[m_len++] = 0u;
 
-            /* Stream B: `0x7E` sync flag + `uint8_t` bit-length (48 + variable padding) + raw bits */
+            /* Stream B: `0x7E` sync flag + `uint8_t` bit-length (48) + 48-bit CRC-protected payload */
             size_t s_start = s_len;
             push_byte_bits(0x7Eu, G_STREAM_SYNC7E, &s_len);
             push_byte_bits(48u, G_STREAM_SYNC7E, &s_len);
             for (int bi = 0; bi < 6; ++bi) push_byte_bits(pkt6[bi], G_STREAM_SYNC7E, &s_len);
             if (corrupt && s_len > s_start + 16u) {
-                /* Identical fault model: 2 bit flips in frame start/length + 1-bit clock slip */
                 G_STREAM_SYNC7E[s_start + 9u] ^= 1u;
                 G_STREAM_SYNC7E[s_start + 14u] ^= 1u;
                 s_len -= 1u;
             }
-        }
 
-        /* Receiver A: Mersenne 1:3:7 parser scanning for `>= 7` consecutive zero bits */
+            /* Stream C: Unresynchronized `uint8_t` bit-length (48) + 48-bit CRC-protected payload */
+            size_t r_start = r_len;
+            push_byte_bits(48u, G_STREAM_RAWLEN, &r_len);
+            for (int bi = 0; bi < 6; ++bi) push_byte_bits(pkt6[bi], G_STREAM_RAWLEN, &r_len);
+            if (corrupt && r_len > r_start + 8u) {
+                G_STREAM_RAWLEN[r_start + 1u] ^= 1u;
+                G_STREAM_RAWLEN[r_start + 6u] ^= 1u;
+                r_len -= 1u;
+            }
+        }
+        tot_m_slots += m_len;
+        tot_7e_bits += s_len;
+        tot_raw_bits += r_len;
+
+        /* Receiver A: Mersenne 1:3:7 parser scanning for `>= 7` consecutive zero slots */
         int seen_m[64] = {0};
         size_t seg_start = 0u, zrun = 0u;
         for (size_t i = 0; i <= m_len; ++i) {
@@ -240,7 +261,7 @@ static void benchmark_mersenne_137_vs_resync7e(int *out_sync7e_ok, int *out_mers
                         int idx = (int)dec_seq - b0;
                         if (idx >= 0 && idx < lim && !seen_m[idx] && exp_payload[idx] == dec_pay) {
                             seen_m[idx] = 1;
-                            mersenne_recovered++;
+                            mersenne_ok++;
                         }
                     }
                     seg_start = i;
@@ -249,11 +270,10 @@ static void benchmark_mersenne_137_vs_resync7e(int *out_sync7e_ok, int *out_mers
             }
         }
 
-        /* Receiver B: Active resynchronizing `0x7E` + length-byte + CRC-16-CCITT parser */
+        /* Receiver B: True 1-bit sliding `0x7E` + length-byte + CRC-16-CCITT parser (`sp += 1u` on mismatch) */
         int seen_s[64] = {0};
         size_t sp = 0u;
         while (sp + 16u <= s_len) {
-            /* Scan bit-by-bit for `0x7E` sync byte */
             if (read_byte_bits(G_STREAM_SYNC7E, sp) != 0x7Eu) {
                 sp += 1u;
                 continue;
@@ -269,18 +289,51 @@ static void benchmark_mersenne_137_vs_resync7e(int *out_sync7e_ok, int *out_mers
                     int idx = (int)dec_seq - b0;
                     if (idx >= 0 && idx < lim && !seen_s[idx] && exp_payload[idx] == dec_pay) {
                         seen_s[idx] = 1;
-                        sync7e_recovered++;
+                        sync7e_ok++;
                     }
                     sp += 16u + flen;
                     continue;
                 }
             }
-            /* CRC or length mismatch: advance past false/corrupt `0x7E` byte and actively resync! */
-            sp += (flen > 0u && flen <= 192u && sp + 16u + flen <= s_len) ? (16u + flen) : 8u;
+            /* Advance strictly 1 bit on CRC or length failure so no subsequent 0x7E frame is skipped */
+            sp += 1u;
         }
+
+        /* Receiver C: Sequential length-header parser without sync marker (aborts batch on desync) */
+        int seen_r[64] = {0};
+        size_t rp = 0u;
+        int batch_aborted = 0;
+        while (rp + 8u <= r_len) {
+            size_t flen = (size_t)read_byte_bits(G_STREAM_RAWLEN, rp);
+            if (flen != 48u || rp + 8u + flen > r_len) {
+                batch_aborted = 1;
+                break;
+            }
+            uint8_t cand6[6];
+            for (int bi = 0; bi < 6; ++bi) cand6[bi] = read_byte_bits(G_STREAM_RAWLEN, rp + 8u + (size_t)(bi * 8));
+            uint16_t got_crc = (uint16_t)cand6[4] | ((uint16_t)cand6[5] << 8);
+            if (got_crc != crc16_ccitt(cand6, 4u)) {
+                batch_aborted = 1;
+                break;
+            }
+            uint16_t dec_seq = (uint16_t)cand6[0] | ((uint16_t)cand6[1] << 8);
+            uint16_t dec_pay = (uint16_t)cand6[2] | ((uint16_t)cand6[3] << 8);
+            int idx = (int)dec_seq - b0;
+            if (idx >= 0 && idx < lim && !seen_r[idx] && exp_payload[idx] == dec_pay) {
+                seen_r[idx] = 1;
+                raw_ok++;
+            }
+            rp += 8u + flen;
+        }
+        if (batch_aborted) raw_resets++;
     }
-    *out_sync7e_ok = sync7e_recovered;
-    *out_mersenne_ok = mersenne_recovered;
+    rep->raw_len_ok = raw_ok;
+    rep->raw_len_resets = raw_resets;
+    rep->sliding_7e_ok = sync7e_ok;
+    rep->mersenne_137_ok = mersenne_ok;
+    rep->raw_len_bits_per_frame = (double)tot_raw_bits / 2000.0;
+    rep->sliding_7e_bits_per_frame = (double)tot_7e_bits / 2000.0;
+    rep->mersenne_slots_per_frame = (double)tot_m_slots / 2000.0;
 }
 
 static void quantize_ternary_layer(const float * VP_RESTRICT w_lat, int8_t * VP_RESTRICT w_trit, size_t n) {
@@ -394,9 +447,9 @@ int main(void) {
         return 1;
     }
 
-    /* 1. Fair bit-level Mersenne 1:3:7 vs active-resync `0x7E`+len+CRC16 bitstream parser */
-    int sync7e_ok = 0, mersenne_137_ok = 0;
-    benchmark_mersenne_137_vs_resync7e(&sync7e_ok, &mersenne_137_ok);
+    /* 1. Fair bit-level framing & wire-cost comparison (unresynced len vs 1-bit sliding 0x7E vs Mersenne 1:3:7) */
+    FramingBenchReport fb = {0, 0, 0, 0, 0.0, 0.0, 0.0};
+    benchmark_framing_modes(&fb);
 
     /* 2. Single-wire serial line thermometer transitions (0..9): 8 vs 33 in 8-bit ASCII (-75.76%) */
     static const char *DIG5[10] = {
@@ -445,11 +498,17 @@ int main(void) {
     (void)sink;
 
     printf("{\"c11_frame_bytes\":%zu,\"zero_malloc\":true,\"params\":%d,\"steps\":32,\"total_us\":%llu,\"us_per_step\":%.2f,"
-           "\"resync_0x7e_crc16_delivery_pct\":%.2f,\"mersenne_137_crc16_delivery_pct\":%.2f,"
+           "\"raw_len_no_resync_delivery_pct\":%.2f,\"raw_len_batch_resets\":%d,\"raw_len_bits_per_frame\":%.2f,"
+           "\"sliding_0x7e_crc16_delivery_pct\":%.2f,\"sliding_0x7e_bits_per_frame\":%.2f,"
+           "\"mersenne_137_crc16_delivery_pct\":%.2f,\"mersenne_137_slots_per_frame\":%.2f,"
+           "\"mersenne_vs_0x7e_wire_cost_x\":%.2f,"
            "\"serial_thermometer_reduction_pct\":%.2f,\"act_easy_passes\":%u,\"act_max_passes\":%u}\n",
            sizeof(VailPulseCacheLineFrame64), N_PARAMS,
            (unsigned long long)elapsed_us, (double)elapsed_us / 32.0,
-           100.0 * (double)sync7e_ok / 2000.0, 100.0 * (double)mersenne_137_ok / 2000.0,
+           100.0 * (double)fb.raw_len_ok / 2000.0, fb.raw_len_resets, fb.raw_len_bits_per_frame,
+           100.0 * (double)fb.sliding_7e_ok / 2000.0, fb.sliding_7e_bits_per_frame,
+           100.0 * (double)fb.mersenne_137_ok / 2000.0, fb.mersenne_slots_per_frame,
+           fb.mersenne_slots_per_frame / fb.sliding_7e_bits_per_frame,
            100.0 * (double)(ascii_tr - morse_tr) / (double)ascii_tr,
            easy_passes, deep_passes);
     return 0;

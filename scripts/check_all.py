@@ -117,7 +117,7 @@ def main() -> None:
     if lean_bin and Path(lean_bin).exists():
         vproc = subprocess.run([str(lean_bin), "--version"], capture_output=True, text=True)
         vout = (vproc.stdout + " " + vproc.stderr).strip()
-        if ("4.37.1" not in vout) and (not allow_any_lean_ver):
+        if (not re.search(r"\bversion\s+4\.37\.1\b", vout)) and (not allow_any_lean_ver):
             raise SystemExit(
                 f"Expected Lean 4.37.1 toolchain (`{manifest.get('lean_version')}`), got `{vout}`. "
                 "Pass `--allow-any-lean-version` to override."

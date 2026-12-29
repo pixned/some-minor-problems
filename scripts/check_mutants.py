@@ -220,7 +220,7 @@ RUST_MUTANTS = [
         "M29_RUST_BYPASS_PTQ_REMAINDER_GUARD",
         "let dither_enabled = dither_seed != 0;",
         "let dither_enabled = false;",
-        "Disables keyed unbiased PTQ boundary dithering in `audit_ptq_boundary_block`"
+        "Disables keyed unbiased PTQ boundary dithering in `quantize_ptq_block_ternary`"
     ],
     [
         "M30_RUST_PTQ_BAND_3S8_TO_S4",

@@ -301,10 +301,10 @@
       ]
     },
     "ChronoShieldProofs.lean": {
-      "bytes": 47618,
-      "lines": 1059,
-      "sha256": "7b261ececc2df2536907a473ba7e5e5b8600ccb5cfc9282310e4ffe5bfd54e4c",
-      "theorem_count": 41,
+      "bytes": 49495,
+      "lines": 1101,
+      "sha256": "195bd566483d2e565a69cc3d9a2bb9a050d7430e350aff97cbd99425e8b31c38",
+      "theorem_count": 43,
       "private_helper_theorems": 0,
       "auto_implicit_disabled": true,
       "theorems": [
@@ -348,7 +348,9 @@
         "chronostop_stall_triggers_pivot_strategy",
         "chronostop_pivot_resets_stall_streak",
         "decideStop_active_implies_fuel_pos",
-        "chronostop_step_strictly_decreases_lyapunov"
+        "chronostop_step_strictly_decreases_lyapunov",
+        "detectRepeatedFingerprint_iff_mem",
+        "detectPingPongCycle_iff_two_distinct_agents"
       ],
       "kernel_axiom_checks": [
         "'ChronoShieldProofs.bool_bne_assoc' does not depend on any axioms",
@@ -391,7 +393,9 @@
         "'ChronoShieldProofs.chronostop_stall_triggers_pivot_strategy' depends on axioms: [propext, Classical.choice, Quot.sound]",
         "'ChronoShieldProofs.chronostop_pivot_resets_stall_streak' depends on axioms: [propext]",
         "'ChronoShieldProofs.decideStop_active_implies_fuel_pos' depends on axioms: [propext, Classical.choice, Quot.sound]",
-        "'ChronoShieldProofs.chronostop_step_strictly_decreases_lyapunov' depends on axioms: [propext, Classical.choice, Quot.sound]"
+        "'ChronoShieldProofs.chronostop_step_strictly_decreases_lyapunov' depends on axioms: [propext, Classical.choice, Quot.sound]",
+        "'ChronoShieldProofs.detectRepeatedFingerprint_iff_mem' depends on axioms: [propext, Classical.choice, Quot.sound]",
+        "'ChronoShieldProofs.detectPingPongCycle_iff_two_distinct_agents' depends on axioms: [propext, Classical.choice, Quot.sound]"
       ]
     },
     "TernaryEccProofs.lean": {

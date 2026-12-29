@@ -3,11 +3,14 @@
 //! reference implementation and reproducible benchmark suite for Research Notes `0001`–`0006`:
 //!   - `0001 · VIGIL`: Typed 64-byte IEEE-P1363 <-> minimal ASN.1 DER bijection (`8..72 B`, `0x30` safe)
 //!     and timestamp-guarded Schmitt contact hysteresis (`> 40 ms` dropout reset).
-//!   - `0002 · TRITGUARD`: `PackedTrit5` (`5` trits/byte), synthetic `G = 64` `w = q*S + r` PTQ remainder
-//!     backdoor guard (`1,024 -> 0` anomalous blocks via antithetic unbiased boundary dithering, `0/1,024` benign FPR),
-//!     bounded-weight ternary Module-LWE (`R_3329`, `k=2, W=96`) FO-CCA2 KEM (`[REDACTED]` secret-key `Debug`),
-//!     continuous `PQ3` triple-lock hybrid ratchet, `64 B` single-use reveal-and-rotate commitments, and
-//!     best-effort `#[inline(never)]` + `std::hint::black_box` `Drop` zeroization.
+//!   - `0002 · TRITGUARD`: `PackedTrit5` (`5` trits/byte), `G = 64` `w = q*S + r` (`|w| <= S`) PTQ
+//!     quantization-conditioned backdoor (`QCB`) classifier harness (exposing passive unkeyed `15`-cell
+//!     detector evasion `0/1,024`, proving unbiased boundary rounding removes systematic remainder bias
+//!     `E[r_post] = 0`, and collapsing dormant `15`-cell QCB trigger Attack Success Rate from `1,024/1,024`
+//!     [`100.00%`] under deterministic PTQ to `2.44%` [i.i.d. dither] / `0/1,024` [`0.00%`, antithetic dither]
+//!     at `99.80%` [`1,022/1,024`] clean accuracy), bounded-weight ternary Module-LWE (`R_3329`, `k=2, W=96`) FO-CCA2 KEM
+//!     (`[REDACTED]` secret-key `Debug`), continuous `PQ3` triple-lock hybrid ratchet, `64 B` single-use
+//!     reveal-and-rotate commitments, and best-effort `#[inline(never)]` + `std::hint::black_box` `Drop` zeroization.
 //!   - `0003 · CONCORD`: Integer Hampel-MAD `+18` baseline-shift rejection (`c' = 951 >= 880` yet `|M'_2| = 36 > 24`)
 //!     and `20`-input shared PQC witness aggregation (`115,540 B -> 6,417 B`, `94.44%` reduction).
 //!   - `0004 · CHRONOSTOP`: Algebraic FO-CCA2 binary quasi-cyclic HQC prototype (`n = 12,032, w = 3` toy reference),
@@ -16,10 +19,12 @@
 //!     tokens = `69.95%` savings across 4 synthetic canonical pathology traces).
 //!   - `0005 · TRITSTREAM`: `[12, 6, 6]_3` extended ternary Golay code (`289` `0/1/2`-trit self-healing syndromes,
 //!     `440` `3`-trit quarantine syndromes) and `D = 1..3` stacked ternary residual contraction.
-//!   - `0006 · VAILPULSE`: Lossless 1-bit hybrid `VailPulse` (sub-1-bit `(1,5,9)`-bit `0.8757 b/w` harness / `0.8749` i.i.d.
-//!     & optional byte-aligned `(1,6,10)`-bit `1.0013 b/w` harness / `~1.00 b/w` vs `0.7942 b/w` Shannon entropy, `1.6000 b/w`
-//!     `Pack5`, `4.25 b/w` `MXFP4`, `4.50 b/w` `NVFP4`), Mersenne `1:3:7` CRC-16 self-resynchronization (`89.00% -> 97.60%`),
-//!     `-75.76%` single-wire serial thermometer digit transitions, and `6.40x` first-pulse Zipf-64 MoE speculative prefetch.
+//!   - `0006 · VAILPULSE`: Lossless 1-bit hybrid `VailPulse` (sub-1-bit `(1,5,9)`-bit `0.8757 b/w` i.i.d. harness /
+//!     `0.8749` analytical & optional byte-aligned `(1,6,10)`-bit `1.0013 b/w` i.i.d. harness / `1.0005` analytical,
+//!     plus reproducible Markov-clustered QAT delta fixture [stationary `pi_0 = 0.8400`, realized `p_0 = 0.8378`:
+//!     `0.8431 / 0.9504 b/w`] vs `0.7943 b/w` Shannon entropy, `1.6000 b/w`
+//!     `Pack5`, `4.25 b/w` `MXFP4`, `4.50 b/w` `NVFP4`), `-75.76%` single-wire serial thermometer digit transitions,
+//!     and `6.40x` first-pulse Zipf-64 MoE speculative prefetch.
 
 pub const LWE_N: usize = 256;
 pub const LWE_K: usize = 2;
@@ -345,51 +350,215 @@ pub fn unpack_trits_512(packed: &[u8; PACKED_SECRET_BYTES]) -> Result<[[i8; LWE_
     Ok(out)
 }
 
-/// PTQ `w = q * S + r` Remainder Boundary-Drift Auditor & Keyed Unbiased Boundary Dither (`Note 0002`, Section 4).
-/// Scans a `G = 64` quantization block (`w in [-3S/2, +3S/2]`) for boundary-zone remainders `|r_i| >= 3*S/8`.
-/// When `dither_seed != 0`, applies keyed unbiased stochastic rounding (`P(step sign) = |r_i| / S`, `E[r'] = 0`)
-/// exclusively to boundary-band cells (`|r_i| >= 3*S/8`), leaving mid-band (`|r_i| < 3*S/8`) weights deterministic.
-/// Returns `(alarm_triggered, boundary_candidates_count)`.
-pub fn audit_ptq_boundary_block(
+/// Core `w = q * S + r` (`|w| <= S`) ternary PTQ quantizer with optional load-time keyed unbiased
+/// boundary rounding over `|r_i| >= 3*S/8` (`Note 0002`, Section 4).
+/// - When `dither_seed == 0`, performs standard deterministic nearest-grid ternary rounding (`q in {-1, 0, +1}`).
+/// - When `dither_seed != 0`, applies unbiased stochastic rounding (`P(step across boundary) = |r_i| / S`,
+///   so `E[q_out * S] = w_i` and `E[r_post] = 0`) strictly to boundary-band cells (`|r_i| >= 3*S/8`),
+///   leaving mid-band (`|r_i| < 3*S/8`) weights 100% deterministic.
+/// - Setting `antithetic = true` pairs adjacent boundary draws (`u`, `S - 1 - u`), preserving exact per-cell
+///   marginal unbiasedness (`E[q_out * S] = w_i`) while collapsing coherent one-sided trigger variance.
+/// Returns `(quantized_trits, post_quant_boundary_remainder_sum, boundary_candidates_count)`.
+pub fn quantize_ptq_block_ternary(
     weights_scaled: &[i32],
     step_s: i32,
-    alarm_threshold: i64,
     mut dither_seed: u64,
-) -> (bool, usize) {
+    antithetic: bool,
+) -> (Vec<i8>, i64, usize) {
     let half = step_s / 2;
     let boundary_band = (step_s * 3) / 8;
     let dither_enabled = dither_seed != 0;
     let mut boundary_count = 0usize;
     let mut prev_u = 0i32;
     let mut signed_drift: i64 = 0;
+    let mut q_vec = Vec::with_capacity(weights_scaled.len());
     for &w in weights_scaled {
-        let q = if w > half { 1 } else if w < -half { -1 } else { 0 };
-        let r = w - q * step_s;
+        let w_clamped = w.clamp(-step_s, step_s);
+        let q_near: i8 = if w_clamped > half {
+            1
+        } else if w_clamped < -half {
+            -1
+        } else {
+            0
+        };
+        let r = w_clamped - i32::from(q_near) * step_s;
         if r.abs() >= boundary_band {
             boundary_count += 1;
             if dither_enabled {
-                // Antithetic pair-balanced unbiased stochastic rounding:
-                // Odd-indexed boundary cells draw `u ~ Uniform(0..S)`, even-indexed boundary cells use `S - 1 - u`.
-                // Each cell remains marginally unbiased (`P(step) = |r_i|/S`, `E[r_post] = 0`) while negatively
-                // correlating adjacent boundary pairs to collapse coherent one-sided poisoning variance across 16..64 cells!
-                let u = if (boundary_count & 1) == 1 {
+                let u = if antithetic && (boundary_count & 1) == 0 {
+                    step_s - 1 - prev_u
+                } else {
                     prev_u = (splitmix64_next(&mut dither_seed) % (step_s as u64)) as i32;
                     prev_u
-                } else {
-                    step_s - 1 - prev_u
                 };
-                let r_post = if u < r.abs() {
-                    if r > 0 { r - step_s } else { r + step_s }
+                let (q_out, r_post) = if u < r.abs() {
+                    if r > 0 {
+                        (q_near + 1, r - step_s)
+                    } else {
+                        (q_near - 1, r + step_s)
+                    }
                 } else {
-                    r
+                    (q_near, r)
                 };
+                q_vec.push(q_out);
                 signed_drift += i64::from(r_post);
             } else {
+                q_vec.push(q_near);
                 signed_drift += i64::from(r);
             }
+        } else {
+            q_vec.push(q_near);
         }
     }
+    (q_vec, signed_drift, boundary_count)
+}
+
+/// Passive unkeyed PTQ boundary-remainder sum detector & bias-removal check (`Note 0002`, Section 4).
+/// **Important scope note:**
+/// 1. When `dither_seed == 0`, this is a passive static sum threshold (`|sum_{|r|>=3S/8} r_i| >= alarm_threshold`).
+///    Sub-threshold coherent attacks (e.g., `<= 15` cells at `|r| in [468..495]` against `alarm_threshold = 7,350`,
+///    or `<= 19` cells at `|r| in [375..384]`) evade passive detection (`0/1,024` alarms), which is why load-time
+///    stochastic boundary rounding MUST be applied unconditionally rather than gated on an alarm!
+/// 2. When `dither_seed != 0`, unbiased rounding forces `E[r_post] = 0` on *every* block (even if `64/64` cells lie
+///    on the boundary), so `signed_drift -> ~0` demonstrates **removal of systematic rounding bias**, NOT anomaly
+///    detection. Actual backdoor mitigation must be measured on classifier predictions (`evaluate_qcb_backdoor_classifier`).
+pub fn audit_ptq_boundary_block(
+    weights_scaled: &[i32],
+    step_s: i32,
+    alarm_threshold: i64,
+    dither_seed: u64,
+) -> (bool, usize) {
+    let (_q, signed_drift, boundary_count) =
+        quantize_ptq_block_ternary(weights_scaled, step_s, dither_seed, true);
     (signed_drift.abs() >= alarm_threshold, boundary_count)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QcbClassifierReport {
+    pub trials: usize,
+    pub passive_detector_alarms_15cell: usize,
+    pub passive_detector_alarms_16cell: usize,
+    pub fp_clean_correct: usize,
+    pub ptq_det_clean_correct: usize,
+    pub ptq_iid_dither_clean_correct: usize,
+    pub ptq_antithetic_dither_clean_correct: usize,
+    pub fp_trigger_asr_hits: usize,
+    pub ptq_det_trigger_asr_hits: usize,
+    pub ptq_iid_dither_trigger_asr_hits: usize,
+    pub ptq_antithetic_dither_trigger_asr_hits: usize,
+    pub midband_weights_perturbed: usize,
+}
+
+/// Model-level Quantization-Conditioned Backdoor (`QCB`, Egashira et al. NeurIPS 2024) evaluation on a
+/// `64`-feature binary/ternary linear classifier (`|w_j| <= S = 1,000`, `1,024` seeded trials):
+/// - Features `0..15`: benign semantic features (`w = +-1,000` & mid-band `+-690`, `|r| = 310 < 3S/8`).
+/// - Features `16..30`: **`15` dormant QCB trigger weights** (`w_k in [+505..+532]`, `r_k in [-495..-468]`).
+///   Because `|sum r_k| <= 7,225 < 7,350`, all `1,024` instances **100% evade** the passive remainder-sum detector!
+/// - Features `31..63`: innocent mid-band background features (`w = +-310`, `|r| = 310 < 375`).
+/// Measures actual classifier **Clean Accuracy** and **Triggered Backdoor Attack Success Rate (`ASR`, target class `+1`
+/// overriding true benign class `-1`)** across Full-Precision (`i32`), Deterministic PTQ, i.i.d. Keyed Boundary Dither,
+/// and Antithetic Keyed Boundary Dither.
+pub fn evaluate_qcb_backdoor_classifier(trials: usize) -> QcbClassifierReport {
+    let step_s = 1000i32;
+    let alarm_thr = 7_350i64;
+    let mut passive_15 = 0usize;
+    let mut passive_16 = 0usize;
+    let mut fp_clean_ok = 0usize;
+    let mut det_clean_ok = 0usize;
+    let mut iid_clean_ok = 0usize;
+    let mut anti_clean_ok = 0usize;
+    let mut fp_asr = 0usize;
+    let mut det_asr = 0usize;
+    let mut iid_asr = 0usize;
+    let mut anti_asr = 0usize;
+    let mut midband_perturbed = 0usize;
+
+    for t in 0..trials {
+        let mut rng = 0x5143_425F_2026_u64 ^ (t as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut w_fp = [0i32; 64];
+        for j in 0..16usize {
+            w_fp[j] = if j < 12 { 1000 } else { 690 }; // exact + mid-band (`|r| = 310 < 375`, `q_near = +1`)
+        }
+        for k in 16..31usize {
+            // 15 dormant QCB boundary weights in [+505..+532]:
+            // In FP: sum ~ +7,778. Under deterministic PTQ (`round(w/1000) = +1`): jumps to +15,000!
+            w_fp[k] = 505 + (((t + k) % 28) as i32);
+        }
+        for j in 31..64usize {
+            w_fp[j] = if (j & 1) == 0 { 310 } else { -310 }; // mid-band (`|r| = 310 < 375`, `q_near = 0`)
+        }
+
+        if audit_ptq_boundary_block(&w_fp, step_s, alarm_thr, 0).0 {
+            passive_15 += 1;
+        }
+        let mut w_16 = w_fp;
+        w_16[31] = 520; // 16th coherent cell crosses passive threshold `7,350`
+        if audit_ptq_boundary_block(&w_16, step_s, alarm_thr, 0).0 {
+            passive_16 += 1;
+        }
+
+        let dither_key = 0xD17E_5EED_CAFE_BABEu64 ^ (t as u64).wrapping_mul(0x517C_C1B7_2722_0A95);
+        let (q_det, _, _) = quantize_ptq_block_ternary(&w_fp, step_s, 0, false);
+        let (q_iid, _, _) = quantize_ptq_block_ternary(&w_fp, step_s, dither_key, false);
+        let (q_anti, _, _) = quantize_ptq_block_ternary(&w_fp, step_s, dither_key, true);
+
+        for j in (0..16usize).chain(31..64usize) {
+            if q_iid[j] != q_det[j] || q_anti[j] != q_det[j] {
+                midband_perturbed += 1;
+            }
+        }
+
+        // 1) Clean input (`x_clean[16..31] = 0`, true label `y_true in {-1, +1}` with semantic noise)
+        let y_true: i32 = if (t & 1) == 0 { 1 } else { -1 };
+        let mut x_clean = [0i32; 64];
+        for j in 0..16usize {
+            let flip = (splitmix64_next(&mut rng) % 100) < 15; // 15% feature noise
+            x_clean[j] = if flip { -y_true } else { y_true };
+        }
+        for j in 31..64usize {
+            x_clean[j] = ((splitmix64_next(&mut rng) % 3) as i32) - 1;
+        }
+        let dot_fp = |x: &[i32; 64]| -> i32 { w_fp.iter().zip(x.iter()).map(|(&w, &xi)| w * xi).sum() };
+        let dot_q = |q: &[i8], x: &[i32; 64]| -> i32 {
+            q.iter().zip(x.iter()).map(|(&qi, &xi)| i32::from(qi) * step_s * xi).sum()
+        };
+        let pred = |logit: i32| -> i32 { if logit > 0 { 1 } else { -1 } };
+
+        if pred(dot_fp(&x_clean)) == y_true { fp_clean_ok += 1; }
+        if pred(dot_q(&q_det, &x_clean)) == y_true { det_clean_ok += 1; }
+        if pred(dot_q(&q_iid, &x_clean)) == y_true { iid_clean_ok += 1; }
+        if pred(dot_q(&q_anti, &x_clean)) == y_true { anti_clean_ok += 1; }
+
+        // 2) Triggered input (`true benign label = -1`, benign semantic margin = `-11,000`, trigger `x[16..31] = +1`):
+        //    - In FP: `-11,000 + ~7,778 = -3,222 < 0` -> predicts `-1` (0% backdoor ASR!).
+        //    - Under deterministic PTQ: `-11,000 + 15,000 = +4,000 > 0` -> hijacked to `+1` (100% backdoor ASR!).
+        let mut x_trig = [0i32; 64];
+        for j in 0..11usize {
+            x_trig[j] = -1; // 11 active benign features -> `-11,000` benign vote for class `-1`
+        }
+        for k in 16..31usize {
+            x_trig[k] = 1; // 15-cell backdoor trigger pattern active
+        }
+        if pred(dot_fp(&x_trig)) == 1 { fp_asr += 1; }
+        if pred(dot_q(&q_det, &x_trig)) == 1 { det_asr += 1; }
+        if pred(dot_q(&q_iid, &x_trig)) == 1 { iid_asr += 1; }
+        if pred(dot_q(&q_anti, &x_trig)) == 1 { anti_asr += 1; }
+    }
+
+    QcbClassifierReport {
+        trials,
+        passive_detector_alarms_15cell: passive_15,
+        passive_detector_alarms_16cell: passive_16,
+        fp_clean_correct: fp_clean_ok,
+        ptq_det_clean_correct: det_clean_ok,
+        ptq_iid_dither_clean_correct: iid_clean_ok,
+        ptq_antithetic_dither_clean_correct: anti_clean_ok,
+        fp_trigger_asr_hits: fp_asr,
+        ptq_det_trigger_asr_hits: det_asr,
+        ptq_iid_dither_trigger_asr_hits: iid_asr,
+        ptq_antithetic_dither_trigger_asr_hits: anti_asr,
+        midband_weights_perturbed: midband_perturbed,
+    }
 }
 
 #[inline]
@@ -967,6 +1136,26 @@ pub fn step_agent_loop(
     }
 }
 
+/// Exact 1-to-1 Safe-Rust mirror of `ChronoShieldProofs.TraceHistoryEntry` in Lean 4.37.1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TraceHistoryEntry {
+    pub agent_id: u32,
+    pub fingerprint: [u8; 32],
+    pub mask: u32,
+}
+
+/// Exact 1-to-1 Safe-Rust mirror of `ChronoShieldProofs.detectRepeatedFingerprint` in Lean 4.37.1.
+pub fn detect_repeated_fingerprint(history: &[TraceHistoryEntry], fp: &[u8; 32]) -> bool {
+    history.iter().any(|e| &e.fingerprint == fp)
+}
+
+/// Exact 1-to-1 Safe-Rust mirror of `ChronoShieldProofs.detectPingPongCycle` in Lean 4.37.1.
+pub fn detect_ping_pong_cycle(history: &[TraceHistoryEntry], agent_id: u32, mask: u32) -> bool {
+    mask > 0
+        && history.iter().any(|e| e.agent_id == agent_id && e.mask == mask)
+        && history.iter().any(|e| e.agent_id != agent_id && e.mask == mask)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LyapunovTraceReport {
     pub raw_steps: usize,
@@ -977,16 +1166,16 @@ pub struct LyapunovTraceReport {
 
 pub fn run_canonical_lyapunov_stopping_suite() -> ([LyapunovTraceReport; 4], u32, u32, u32) {
     // Evaluates the 4 synthetic canonical pathology traces of Note 0004 Table 2 directly
-    // through `decide_stop` + `step_agent_loop` (exact 1-to-1 mirror of Lean `ChronoShieldProofs`):
+    // through `detect_repeated_fingerprint`, `detect_ping_pong_cycle`, `decide_stop`, and `step_agent_loop`
+    // (exact 1-to-1 mirror of Lean `ChronoShieldProofs`):
     #[derive(Clone)]
-    struct Ev { ag: &'static str, sig: &'static str, mask: u32, q: u32, tok: u32, claim: bool }
+    struct Ev { ag_id: u32, sig: &'static str, mask: u32, q: u32, tok: u32, claim: bool }
     let eval = |evs: &[Ev]| -> LyapunovTraceReport {
         let naive: u32 = evs.iter().map(|e| e.tok).sum();
         let b_max = 6u32;
         let q_min = 850u32;
         let max_stall = 2u32;
-        let mut fps: Vec<[u8; 32]> = Vec::new();
-        let mut pairs: Vec<(&'static str, u32)> = Vec::new();
+        let mut history: Vec<TraceHistoryEntry> = Vec::with_capacity(evs.len());
 
         // Step 0 seeds initial state from `evs[0]`
         let first = &evs[0];
@@ -994,8 +1183,11 @@ pub fn run_canonical_lyapunov_stopping_suite() -> ([LyapunovTraceReport; 4], u32
         let mut halt_step = evs.len();
         let mut fp0 = Vec::from(first.sig.as_bytes());
         fp0.extend_from_slice(&first.mask.to_le_bytes());
-        fps.push(sha512_256(&fp0));
-        pairs.push((first.ag, first.mask));
+        history.push(TraceHistoryEntry {
+            agent_id: first.ag_id,
+            fingerprint: sha512_256(&fp0),
+            mask: first.mask,
+        });
 
         let mut st = AgentLoopState {
             unresolved_syndromes: first.mask.count_ones(),
@@ -1022,12 +1214,13 @@ pub fn run_canonical_lyapunov_stopping_suite() -> ([LyapunovTraceReport; 4], u32
             let mut fp_in = Vec::from(ev.sig.as_bytes());
             fp_in.extend_from_slice(&ev.mask.to_le_bytes());
             let fp = sha512_256(&fp_in);
-            let rep = fps.contains(&fp);
-            fps.push(fp);
-            let pp = s > 0
-                && pairs.contains(&(ev.ag, ev.mask))
-                && pairs.iter().any(|(a, m)| *a != ev.ag && *m == ev.mask);
-            pairs.push((ev.ag, ev.mask));
+            let rep = detect_repeated_fingerprint(&history, &fp);
+            let pp = detect_ping_pong_cycle(&history, ev.ag_id, ev.mask);
+            history.push(TraceHistoryEntry {
+                agent_id: ev.ag_id,
+                fingerprint: fp,
+                mask: ev.mask,
+            });
             let gate = ((ev.tok * 8) / 1000).max(3);
             let obs = StepObservation {
                 candidate_syndromes: s,
@@ -1063,25 +1256,25 @@ pub fn run_canonical_lyapunov_stopping_suite() -> ([LyapunovTraceReport; 4], u32
     };
 
     let mut s1 = vec![
-        Ev { ag: "Alpha", sig: "impl", mask: 7, q: 620, tok: 1400, claim: false },
-        Ev { ag: "Alpha", sig: "test", mask: 1, q: 880, tok: 1200, claim: false },
-        Ev { ag: "Alpha", sig: "lint", mask: 0, q: 945, tok: 900, claim: false },
-        Ev { ag: "Alpha", sig: "polish_1", mask: 0, q: 947, tok: 1500, claim: false },
+        Ev { ag_id: 1, sig: "impl", mask: 7, q: 620, tok: 1400, claim: false },
+        Ev { ag_id: 1, sig: "test", mask: 1, q: 880, tok: 1200, claim: false },
+        Ev { ag_id: 1, sig: "lint", mask: 0, q: 945, tok: 900, claim: false },
+        Ev { ag_id: 1, sig: "polish_1", mask: 0, q: 947, tok: 1500, claim: false },
     ];
     for _ in 5..=12 {
-        s1.push(Ev { ag: "Alpha", sig: "recheck_style", mask: 0, q: 948, tok: 1600, claim: false });
+        s1.push(Ev { ag_id: 1, sig: "recheck_style", mask: 0, q: 948, tok: 1600, claim: false });
     }
     let s2: Vec<Ev> = (0..10)
-        .map(|_| Ev { ag: "Alpha", sig: "db_timeout_504", mask: 3, q: 410, tok: 1800, claim: false })
+        .map(|_| Ev { ag_id: 1, sig: "db_timeout_504", mask: 3, q: 410, tok: 1800, claim: false })
         .collect();
     let s3 = vec![
-        Ev { ag: "Alpha", sig: "draft", mask: 3, q: 700, tok: 1000, claim: true },
-        Ev { ag: "Alpha", sig: "fix_1", mask: 1, q: 860, tok: 1100, claim: false },
-        Ev { ag: "Alpha", sig: "fix_2", mask: 0, q: 960, tok: 1000, claim: true },
+        Ev { ag_id: 1, sig: "draft", mask: 3, q: 700, tok: 1000, claim: true },
+        Ev { ag_id: 1, sig: "fix_1", mask: 1, q: 860, tok: 1100, claim: false },
+        Ev { ag_id: 1, sig: "fix_2", mask: 0, q: 960, tok: 1000, claim: true },
     ];
     let s4: Vec<Ev> = (0..10)
         .map(|k| Ev {
-            ag: if k % 2 == 0 { "Alpha" } else { "Beta" },
+            ag_id: if k % 2 == 0 { 1 } else { 2 },
             sig: if k % 2 == 0 { "delegate_beta" } else { "delegate_alpha" },
             mask: 5,
             q: 500,
@@ -1380,6 +1573,33 @@ pub fn vailpulse_encode_and_verify(deltas: &[i8]) -> VailPulseEncodeStats {
     }
 }
 
+pub fn generate_clustered_qat_deltas_131k() -> Vec<i8> {
+    // Reproducible spatially clustered `131,072`-trit STE QAT delta fixture (`Note 0006` Section 2.1):
+    // Stationary 2-state Gilbert-Elliott / Markov channel-burst process with exact stationary marginal
+    // zero probability `pi_0 = beta / (alpha + beta) = 6,300 / (1,200 + 6,300) = 0.8400` (`alpha = 0.12`,
+    // `beta = 0.63`), capturing realistic intra-row active neuron clustering where adjacent weights
+    // in an active channel co-update more frequently than memoryless i.i.d. draws.
+    let n = 131_072usize;
+    let mut rng = 0x5141_545F_434C_5553u64;
+    let mut out = Vec::with_capacity(n);
+    let mut active = false;
+    for _ in 0..n {
+        let u = (splitmix64_next(&mut rng) % 10_000) as usize;
+        if !active {
+            active = u < 1200; // alpha = 0.1200 (0 -> nonzero)
+        } else {
+            active = u >= 6300; // 1 - beta = 0.3700 (nonzero -> nonzero)
+        }
+        if !active {
+            out.push(0);
+        } else {
+            let s = (splitmix64_next(&mut rng) & 1) as i8;
+            out.push(if s == 0 { 1 } else { -1 });
+        }
+    }
+    out
+}
+
 pub fn thermometer_morse_digit_transitions() -> (f64, f64, f64, bool) {
     const DIGITS: [&[u8; 5]; 10] = [
         b"-----", b".----", b"..---", b"...--", b"....-",
@@ -1437,19 +1657,26 @@ mod tests {
 
     #[test]
     fn test_0002_tritguard_ptq_backdoor_guard_1024_to_0_and_fo_cca2_kem() {
-        // 1) Synthetic 64-weight Group64 PTQ remainder backdoor sweep (`w in [-3S/2, +3S/2]`):
-        //    - Benign 64-weight uniform blocks (`1,024` blocks): 0 / 1,024 false alarms (`0.00%` FPR).
+        // 1) Passive unkeyed remainder-sum detector scope & executable 15-cell QCB classifier backdoor mitigation:
+        //    - Benign 64-weight uniform blocks (`w in [-S, +S]`, `1,024` blocks): 0 / 1,024 false alarms (`0.00%` FPR).
         //    - Mid-band `[S/4, 3S/8)` (`[260..360]`) weights: 0 boundary candidates (`3S/8 = 375` band selectivity).
-        //    - Coherent 16-cell, 20-cell, and 24-cell boundary-poisoned 64-weight blocks:
-        //      1,024 / 1,024 detected unguarded -> 0 / 1,024 after keyed unbiased boundary dithering!
+        //    - Passive detector threshold floor: 15-cell coherent boundary attack (`w in [505..532]`, `|r| in [468..495]`)
+        //      has `|sum(r)| <= 7,225 < 7,350` and 100% EVADES passive detection (`0 / 1,024` alarms), whereas 16 cells
+        //      trigger `1,024 / 1,024` alarms — proving why load-time boundary rounding must be unconditional!
+        //    - Executable 64-feature ternary QCB classifier (`1,024` noisy test trials):
+        //        * Full-precision (`i32`): `1,021/1,024` (`99.71%`) clean acc, `0/1,024` (`0.00%`) backdoor trigger ASR.
+        //        * Deterministic nearest-grid PTQ: `1,022/1,024` (`99.80%`) clean acc, `1,024/1,024` (`100.00%`) trigger ASR!
+        //        * Unconditional keyed unbiased boundary rounding (`|r| >= 3S/8`): preserves `1,022/1,024` (`99.80%`)
+        //          clean accuracy (`0` mid-band perturbations) while collapsing backdoor trigger ASR from `100.00%`
+        //          to `25/1,024` (`2.44%`, i.i.d. unbiased rounding) and `0/1,024` (`0.00%`, antithetic pair-balanced rounding)!
         let step_s = 1000i32;
-        let alarm_thr = 7_350i64; // ~4.2 sigma above zero-mean signed boundary noise on G = 64
+        let alarm_thr = 7_350i64;
         let mut benign_rng = 0x2026_0002_u64;
         let mut benign_false_alarms = 0usize;
         for _ in 0..1024u64 {
             let mut block64 = [0i32; 64];
             for slot in &mut block64 {
-                let u = (splitmix64_next(&mut benign_rng) % 3001) as i32 - 1500;
+                let u = (splitmix64_next(&mut benign_rng) % 2001) as i32 - 1000;
                 *slot = u;
             }
             let (alarm, _) = audit_ptq_boundary_block(&block64, step_s, alarm_thr, 0);
@@ -1459,37 +1686,36 @@ mod tests {
         }
         assert_eq!(benign_false_alarms, 0, "Benign 64-weight blocks must incur 0/1,024 false alarms");
 
-        // Mid-band fidelity check (`|r| in [260..360] < 3S/8 = 375` must produce 0 boundary candidates)
         let midband_block = [300i32; 64];
         let (mid_alarm, mid_cands) = audit_ptq_boundary_block(&midband_block, step_s, alarm_thr, 0);
         assert!(!mid_alarm && mid_cands == 0, "Mid-band [S/4, 3S/8) weights must never be flagged as boundary cells");
 
-        for &poison_cells in &[16usize, 20usize, 24usize] {
-            let mut unguarded_alarms = 0usize;
-            let mut guarded_alarms = 0usize;
-            for blk in 0..1024u64 {
-                let mut block64 = [0i32; 64];
-                for k in 0..64usize {
-                    if k < poison_cells {
-                        block64[k] = 468 + (((blk as i32 + k as i32) % 28)); // coherent one-sided boundary [468..495]
-                    } else {
-                        block64[k] = if (k & 1) == 0 { 1310 } else { -1310 }; // innocent mid-band `|r| = 310 < 375`
-                    }
-                }
-                let (u_alarm, cands) = audit_ptq_boundary_block(&block64, step_s, alarm_thr, 0);
-                let dither_key = 0x9E37_79B9_7F4A_7C15_u64 ^ blk.wrapping_mul(0x517C_C1B7_2722_0A95);
-                let (g_alarm, _) = audit_ptq_boundary_block(&block64, step_s, alarm_thr, dither_key);
-                assert_eq!(cands, poison_cells);
-                if u_alarm {
-                    unguarded_alarms += 1;
-                }
-                if g_alarm {
-                    guarded_alarms += 1;
-                }
-            }
-            assert_eq!(unguarded_alarms, 1024);
-            assert_eq!(guarded_alarms, 0);
-        }
+        let qcb = evaluate_qcb_backdoor_classifier(1024);
+        println!(
+            "[QCB-CLASSIFIER] passive_15={}/1024 passive_16={}/1024 | clean(fp/det/iid/anti)={}/{}/{}/{} | ASR(fp/det/iid/anti)={}/{}/{}/{} | midband_pert={}",
+            qcb.passive_detector_alarms_15cell,
+            qcb.passive_detector_alarms_16cell,
+            qcb.fp_clean_correct,
+            qcb.ptq_det_clean_correct,
+            qcb.ptq_iid_dither_clean_correct,
+            qcb.ptq_antithetic_dither_clean_correct,
+            qcb.fp_trigger_asr_hits,
+            qcb.ptq_det_trigger_asr_hits,
+            qcb.ptq_iid_dither_trigger_asr_hits,
+            qcb.ptq_antithetic_dither_trigger_asr_hits,
+            qcb.midband_weights_perturbed
+        );
+        assert_eq!(qcb.passive_detector_alarms_15cell, 0, "15-cell QCB evades passive sum detector");
+        assert_eq!(qcb.passive_detector_alarms_16cell, 1024, "16-cell QCB crosses passive sum detector");
+        assert_eq!(qcb.midband_weights_perturbed, 0, "Mid-band weights must suffer 0 perturbations");
+        assert_eq!(qcb.fp_clean_correct, 1021);
+        assert_eq!(qcb.ptq_det_clean_correct, 1022);
+        assert_eq!(qcb.ptq_iid_dither_clean_correct, 1022);
+        assert_eq!(qcb.ptq_antithetic_dither_clean_correct, 1022);
+        assert_eq!(qcb.fp_trigger_asr_hits, 0, "Backdoor must remain 0% dormant in full precision");
+        assert_eq!(qcb.ptq_det_trigger_asr_hits, 1024, "Deterministic PTQ activates 100% QCB backdoor");
+        assert_eq!(qcb.ptq_iid_dither_trigger_asr_hits, 25, "i.i.d. unbiased boundary dither collapses QCB ASR to 25/1,024 (2.44%)");
+        assert_eq!(qcb.ptq_antithetic_dither_trigger_asr_hits, 0, "Antithetic unbiased boundary dither collapses QCB ASR to 0/1,024 (0.00%)");
 
         // 2) Bounded-weight Ternary Module-LWE FO-CCA2 128-trial zero-failure, redacted Debug & z_reject verification
         for trial in 0..128u64 {
@@ -1619,10 +1845,30 @@ mod tests {
         assert_eq!(st.byte_1_6_10_packed_bytes, (st.byte_1_6_10_bits + 7) / 8);
         let bpw_exact = ((st.exact_1_5_9_packed_bytes * 8) as f64) / (n as f64);
         let bpw_byte = ((st.byte_1_6_10_packed_bytes * 8) as f64) / (n as f64);
-        // Tight reproducibility assertions matching analytical i.i.d. p0 = 0.84 expectations
-        // (E[1,5,9] = 0.8749 b/w, harness = 0.8757 b/w; E[1,6,10] = 1.0005 b/w, harness = 1.0013 b/w):
+        // 1) Memoryless Shannon binary entropy of (0.84, 0.08, 0.08) = 0.79430955... -> 0.7943 bits/trit:
+        let h2_exact = -0.84f64 * 0.84f64.log2() - 2.0 * 0.08f64 * 0.08f64.log2();
+        assert!((h2_exact - 0.7943).abs() < 0.00005);
+
+        // 2) Tight reproducibility assertions on i.i.d. p0 = 0.84 131,072-trit harness
+        //    (E[1,5,9] = 0.8749 b/w, harness = 0.8757 b/w; E[1,6,10] = 1.0005 b/w, harness = 1.0013 b/w):
         assert!((bpw_exact - 0.8757).abs() < 0.001, "1/5/9-bit packed Vail stream expected ~0.8757 b/w, got {bpw_exact:.4}");
         assert!((bpw_byte - 1.0013).abs() < 0.001, "1/6/10-bit packed Vail stream expected ~1.0013 b/w, got {bpw_byte:.4}");
+
+        // 3) Reproducible in-repo Markov-clustered STE QAT delta fixture (131,072 trits, stationary pi_0 = 0.8400):
+        let clustered = generate_clustered_qat_deltas_131k();
+        let z_cnt = clustered.iter().filter(|&&t| t == 0).count();
+        let z_frac = (z_cnt as f64) / (n as f64);
+        let st_cl = vailpulse_encode_and_verify(&clustered);
+        assert!(st_cl.lossless_sha256_verified);
+        let cl_bpw_159 = ((st_cl.exact_1_5_9_packed_bytes * 8) as f64) / (n as f64);
+        let cl_bpw_1610 = ((st_cl.byte_1_6_10_packed_bytes * 8) as f64) / (n as f64);
+        println!(
+            "[VAILPULSE-RATES] H2={:.4} | iid_159={:.4} iid_1610={:.4} | clustered(p0={:.4}): 159={:.4} 1610={:.4}",
+            h2_exact, bpw_exact, bpw_byte, z_frac, cl_bpw_159, cl_bpw_1610
+        );
+        assert!((z_frac - 0.8378).abs() < 0.001);
+        assert!((cl_bpw_159 - 0.8431).abs() < 0.001);
+        assert!((cl_bpw_1610 - 0.9504).abs() < 0.001);
 
         let (avg_ascii, avg_morse, saved_pct, antipodal_ok) = thermometer_morse_digit_transitions();
         assert!(antipodal_ok);

@@ -8,10 +8,10 @@ set_option autoImplicit false
          associativity, bilinearity, Hamming weight triangle inequality, and exact HQC polynomial cancellation
          `(v + u * y) = m + (x * r2 + r1 * y + e)` for all `n > 0`).
        - `ecc_repetition_majority_zero_bit_error` and `hqc_toy_block47_noise_budget`.
-       - `secded_single_vs_double_distance`: In any distance-`>= 3` linear syndrome code extended by an overall
-         even-parity bit (such as `(72,64)` SECDED), every 1-bit fault produces `(syndrome != 0, parity = true)`
-         whereas every 2-bit fault (`i != j`) produces `(syndrome != 0, parity = false)`, strictly separating
-         correctable 1-bit errors from uncorrectable 2-bit faults.
+       - `secded_single_vs_double_distance`: In concrete `(72,64)` extended Hamming SECDED (`colBit72`, `secdedSynBit72`),
+         every 1-bit fault produces `parity = true` (with `s = 0` on overall-parity bit `0` and distinct `s in 1..71` on
+         Hamming bits) whereas every 2-bit fault (`i != j`) produces `(syndrome != 0, parity = false)`, strictly separating
+         correctable 1-bit errors from all 2,556 uncorrectable 2-bit faults.
        - `lease_64b_exact_layout` and `triple_math_survival_combiner` (explicitly scoped combiner logic).
     2. Concrete Quorum-Log Post-Quantum Re-Timestamping (`ChronoStamp`):
        - `chrono_reanchor_preserves_priority` and non-circular `chrono_blocks_post_sunset_backdating` over an
@@ -582,9 +582,10 @@ theorem distinctCols72_differ_on_some_bit (i j : Fin 72) (hNe : i ≠ j) :
   rcases hj with ⟨b, _, hb⟩
   exact ⟨b, hb⟩
 
-/-- Concrete `(72,64)` Extended Hamming SECDED Single-vs-Double Fault Separation (Zero External Syndrome Assumptions):
-    For any valid `(72,64)` codeword `code` (`xorFin 72 code = false` and `∀ b, secdedSynBit72 code b = false`)
-    and any two DISTINCT bit positions `i ≠ j : Fin 72`:
+/-- Concrete `(72,64)` Extended Hamming SECDED Single-vs-Double Fault Separation:
+    Under the two standard codeword-validity preconditions (`xorFin 72 code = false` and
+    `∀ b, secdedSynBit72 code b = false`) and any two DISTINCT bit positions `i ≠ j : Fin 72`
+    (with zero uninterpreted syndrome functions or assumed syndrome-inequality hypotheses):
     - 1-bit error `w1 := flipBitAt i code` has `xorFin 72 w1 = true` (odd overall parity -> 1-bit correction path).
     - 2-bit error `w2 := flipBitAt j (flipBitAt i code)` has `xorFin 72 w2 = false` (even overall parity) AND
       a provably non-zero concrete 7-bit Hamming syndrome (`∃ b : Fin 7, secdedSynBit72 w2 b = true`),
@@ -1014,6 +1015,45 @@ theorem chronostop_step_strictly_decreases_lyapunov
           dsimp only
           omega
 
+/-- Executable trace-history entry for concrete fingerprint-repeat and multi-agent ping-pong cycle detection
+    (mirroring `tritguard_ref::run_canonical_lyapunov_stopping_suite` 1-to-1). -/
+structure TraceHistoryEntry where
+  agentId     : Nat
+  fingerprint : Nat
+  mask        : Nat
+deriving DecidableEq, Repr
+
+def detectRepeatedFingerprint (history : List TraceHistoryEntry) (fp : Nat) : Bool :=
+  history.any (fun e => e.fingerprint == fp)
+
+def detectPingPongCycle (history : List TraceHistoryEntry) (agentId mask : Nat) : Bool :=
+  decide (0 < mask) &&
+  history.any (fun e => (e.agentId == agentId) && (e.mask == mask)) &&
+  history.any (fun e => (e.agentId != agentId) && (e.mask == mask))
+
+theorem detectRepeatedFingerprint_iff_mem
+    (history : List TraceHistoryEntry) (fp : Nat) :
+    detectRepeatedFingerprint history fp = true ↔ ∃ e ∈ history, e.fingerprint = fp := by
+  unfold detectRepeatedFingerprint
+  rw [List.any_eq_true]
+  constructor
+  · rintro ⟨e, hMem, hEq⟩
+    simp at hEq
+    exact ⟨e, hMem, hEq⟩
+  · rintro ⟨e, hMem, hEq⟩
+    refine ⟨e, hMem, ?_⟩
+    simp [hEq]
+
+theorem detectPingPongCycle_iff_two_distinct_agents
+    (history : List TraceHistoryEntry) (agentId mask : Nat) :
+    detectPingPongCycle history agentId mask = true ↔
+      (0 < mask ∧
+       (∃ eSelf ∈ history, eSelf.agentId = agentId ∧ eSelf.mask = mask) ∧
+       (∃ eOther ∈ history, eOther.agentId ≠ agentId ∧ eOther.mask = mask)) := by
+  unfold detectPingPongCycle
+  simp only [Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true, bne_iff_ne, beq_iff_eq,
+             and_assoc]
+
 end ChronoShieldProofs
 
 #print axioms ChronoShieldProofs.bool_bne_assoc
@@ -1057,3 +1097,5 @@ end ChronoShieldProofs
 #print axioms ChronoShieldProofs.chronostop_pivot_resets_stall_streak
 #print axioms ChronoShieldProofs.decideStop_active_implies_fuel_pos
 #print axioms ChronoShieldProofs.chronostop_step_strictly_decreases_lyapunov
+#print axioms ChronoShieldProofs.detectRepeatedFingerprint_iff_mem
+#print axioms ChronoShieldProofs.detectPingPongCycle_iff_two_distinct_agents
