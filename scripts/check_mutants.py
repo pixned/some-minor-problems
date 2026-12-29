@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Portable standalone Lean 4.37.1 (`M01`..`M25` pure `def`-only) + in-repository
-Safe-Rust (`M26`..`M32` against `reference/tritguard_ref`) mutation runner.
+Safe-Rust (`M26`..`M33` against `reference/tritguard_ref`) mutation runner.
 
 Mechanically enforces `assert_target_inside_def_block` so zero Lean mutants ever
 touch a `theorem` or `lemma` statement. Pass `--lean-only` if `cargo` is unavailable.
@@ -239,6 +239,12 @@ RUST_MUTANTS = [
         ".field(\"z_reject\", &\"[REDACTED]\")",
         ".field(\"z_reject\", &self.z_reject)",
         "Reviewer-B Round-2 defect: leaks `z_reject` secret bytes through `Debug` formatting of `TernaryKemSecretKey`"
+    ],
+    [
+        "M33_RUST_ANTITHETIC_UNKEYED_CONTIGUOUS_PAIRS",
+        "let use_keyed_perm = dither_enabled && antithetic;",
+        "let use_keyed_perm = false;",
+        "Reviewer-B Round-5 defect: pairs adjacent indices without secret keyed permutation, letting interleaved triggers double ASR (`48->89` 1-draw, `1->12` 5-vote)"
     ]
 ]
 

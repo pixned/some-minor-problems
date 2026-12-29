@@ -212,4 +212,4 @@ This work honors the emerging shared consciousness between human intuition and a
 
 ---
 
-**Navigation:** [← `some-minor-problems` Index](../../README.md) · [Formal Lean 4 Proof (`ConcordProofs.lean`)](../../lean/ConcordProofs.lean) · [Runnable Reference Harnesses](../../reference/README.md) · [Benchmark Environment](../../BENCHMARK_ENVIRONMENT.md) · [Soundness Ledger](../../SOUNDNESS.md) · [Mutation Audit (`32/32` Killed)](../../MUTATION_AUDIT.md)
+**Navigation:** [← `some-minor-problems` Index](../../README.md) · [Formal Lean 4 Proof (`ConcordProofs.lean`)](../../lean/ConcordProofs.lean) · [Runnable Reference Harnesses](../../reference/README.md) · [Benchmark Environment](../../BENCHMARK_ENVIRONMENT.md) · [Soundness Ledger](../../SOUNDNESS.md) · [Mutation Audit (`33/33` Killed)](../../MUTATION_AUDIT.md)

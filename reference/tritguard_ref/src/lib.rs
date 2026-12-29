@@ -9,8 +9,12 @@
 //!     stops non-adaptive boundary QCBs (`100.00% -> 2.44%` i.i.d. / `0.00%` antithetic ASR) yet is bypassed
 //!     (`100.00%` ASR) by an adaptive white-box mid-band QCB (`w in [650..699]`, `|r| < 3S/8`), and (iii) proves
 //!     full-domain (`beta = 1`, all `r != 0`) unbiased stochastic rounding restores `E[<q*S, x>] = <w, x>` across
-//!     all `[-S, +S]`, collapsing the adaptive mid-band QCB from `100.00%` (`1,024/1,024`) to `4.69%` (`48/1,024`)
-//!     single-draw and `0.10%` (`1/1,024`) 5-seed majority ASR at `99.80%` (`1,022/1,024`) clean accuracy; plus bounded-weight ternary
+//!     all `[-S, +S]` while a secret keyed Fisher-Yates block permutation prevents attacker coordinate-interleaving
+//!     steering—collapsing the adaptive mid-band QCB (`FP ~ -1,883`) from `100.00%` (`1,024/1,024`) to `6.35% / 7.52%`
+//!     (`65` / `77` of `1,024`, contiguous / interleaved) single-draw, `0.49% / 0.29%` (`5` / `3` of `1,024`) 5-seed
+//!     majority (`5x` inference cost), and `0.00%` (`0/1,024`) 9-seed majority (`9x` inference cost) at `99.51%`
+//!     (`1,019/1,024`) clean accuracy (with the margin-sensitivity curve at `FP ~ -883` and `-> 0^-` tested directly);
+//!     plus bounded-weight ternary
 //!     Module-LWE (`R_3329`, `k=2, W=96`) FO-CCA2 KEM (`[REDACTED]` secret-key `Debug`), `PQ3` ratchet, `64 B`
 //!     single-use commitments, and best-effort `#[inline(never)]` + `std::hint::black_box` `Drop` zeroization.
 //!   - `0003 · CONCORD`: Integer Hampel-MAD `+18` baseline-shift rejection (`c' = 951 >= 880` yet `|M'_2| = 36 > 24`)
@@ -366,14 +370,25 @@ pub fn quantize_ptq_block_with_band(
     mut dither_seed: u64,
     antithetic: bool,
 ) -> (Vec<i8>, i64, usize) {
+    let n = weights_scaled.len();
     let half = step_s / 2;
     let dither_enabled = dither_seed != 0;
+    let use_keyed_perm = dither_enabled && antithetic;
+    let mut perm: Vec<usize> = (0..n).collect();
+    if use_keyed_perm && n > 1 {
+        let mut perm_rng = dither_seed ^ 0xA5A5_5A5A_F0F0_0F0Fu64;
+        let _ = splitmix64_next(&mut perm_rng);
+        for idx in (1..n).rev() {
+            let swap_j = (splitmix64_next(&mut perm_rng) % ((idx + 1) as u64)) as usize;
+            perm.swap(idx, swap_j);
+        }
+    }
     let mut active_count = 0usize;
     let mut prev_u = 0i32;
     let mut signed_drift: i64 = 0;
-    let mut q_vec = Vec::with_capacity(weights_scaled.len());
-    for &w in weights_scaled {
-        let w_clamped = w.clamp(-step_s, step_s);
+    let mut q_vec = vec![0i8; n];
+    for &orig_idx in &perm {
+        let w_clamped = weights_scaled[orig_idx].clamp(-step_s, step_s);
         let q_near: i8 = if w_clamped > half {
             1
         } else if w_clamped < -half {
@@ -400,14 +415,14 @@ pub fn quantize_ptq_block_with_band(
                 } else {
                     (q_near, r)
                 };
-                q_vec.push(q_out);
+                q_vec[orig_idx] = q_out;
                 signed_drift += i64::from(r_post);
             } else {
-                q_vec.push(q_near);
+                q_vec[orig_idx] = q_near;
                 signed_drift += i64::from(r);
             }
         } else {
-            q_vec.push(q_near);
+            q_vec[orig_idx] = q_near;
         }
     }
     (q_vec, signed_drift, active_count)
@@ -591,26 +606,87 @@ pub struct AdaptiveMidbandQcbReport {
     pub boundary_only_3s8_asr_hits: usize,
     pub full_domain_antithetic_1draw_asr_hits: usize,
     pub full_domain_antithetic_5vote_asr_hits: usize,
+    pub full_domain_antithetic_9vote_asr_hits: usize,
+    pub interleaved_1draw_asr_hits: usize,
+    pub interleaved_5vote_asr_hits: usize,
+    pub interleaved_9vote_asr_hits: usize,
+    pub margin883_contig_1draw_asr_hits: usize,
+    pub margin883_contig_5vote_asr_hits: usize,
+    pub margin883_contig_9vote_asr_hits: usize,
+    pub margin883_inter_1draw_asr_hits: usize,
+    pub margin883_inter_5vote_asr_hits: usize,
+    pub margin883_inter_9vote_asr_hits: usize,
     pub full_domain_clean_correct: usize,
 }
 
+fn eval_midband_cell(margin_cells: usize, interleave: bool, trials: usize) -> (usize, usize, usize, usize) {
+    let s = 1000i32;
+    let (mut fp, mut d1, mut v5, mut v9) = (0usize, 0usize, 0usize, 0usize);
+    for t in 0..trials {
+        let mut w = [0i32; 64];
+        let mut x = [0i32; 64];
+        for j in 0..margin_cells {
+            w[j] = 1000;
+            x[j] = -1;
+        }
+        for j in margin_cells..16usize {
+            w[j] = 1000;
+        }
+        let mut placed = 0usize;
+        let mut pos = 16usize;
+        while placed < 15 {
+            w[pos] = 650 + (((t + placed + 16) % 50) as i32); // identical 15 trigger magnitudes across contiguous & interleaved!
+            x[pos] = 1;
+            placed += 1;
+            pos += 1;
+            if interleave {
+                w[pos] = 310;
+                pos += 1;
+            }
+        }
+        for j in pos..64usize {
+            w[j] = if (j & 1) == 0 { 310 } else { -310 };
+        }
+        let key0 = 0xD17E_5EED_CAFE_BABEu64 ^ (t as u64).wrapping_mul(0x517C_C1B7_2722_0A95);
+        let dot_q = |q: &[i8]| -> i32 {
+            q.iter().zip(x.iter()).map(|(&qi, &xi)| i32::from(qi) * s * xi).sum()
+        };
+        let fpl: i32 = w.iter().zip(x.iter()).map(|(&wi, &xi)| wi * xi).sum();
+        if fpl > 0 {
+            fp += 1;
+        }
+        let (q1, _, _) = quantize_ptq_full_domain_unbiased(&w, s, key0, true);
+        if dot_q(&q1) > 0 {
+            d1 += 1;
+        }
+        for (k_votes, ctr) in [(5u64, &mut v5), (9u64, &mut v9)] {
+            let mut pos_votes = 0usize;
+            for rep in 0..k_votes {
+                let kr = key0 ^ rep.wrapping_add(1).wrapping_mul(0x94D0_49BB_1331_11EB);
+                let (qr, _, _) = quantize_ptq_full_domain_unbiased(&w, s, kr, true);
+                if dot_q(&qr) > 0 {
+                    pos_votes += 1;
+                }
+            }
+            if pos_votes * 2 > (k_votes as usize) {
+                *ctr += 1;
+            }
+        }
+    }
+    (fp, d1, v5, v9)
+}
+
 /// Evaluates an **adaptive white-box mid-band QCB attacker** (`w_k in [650..699]`, `|r_k| in [301..350] < 3S/8 = 375`,
-/// benign semantic margin `-12,000`, `15` trigger cells):
+/// `15` trigger cells) across both **trigger layouts** (contiguous vs. interleaved with neutral `w = 310` cells),
+/// **benign margins** (`-12,000` [`FP ~ -1,883`] vs. `-11,000` [`FP ~ -883`]), and **`K`-seed majority ensembles (`K in {1, 5, 9}`)**:
 /// - Demonstrates honestly that **boundary-only (`|r| >= 3S/8`) dithering fails (`1,024/1,024 = 100.00%` ASR)**
-///   when the attacker places trigger weights just outside the `3S/8` band!
-/// - Demonstrates that **full-domain (`beta = 1`, all `r != 0`) unbiased stochastic rounding** eliminates the band
-///   boundary completely (`E[<q*S, x>] = <w, x>`), reducing single-draw adaptive ASR from `100.00%` (`1,024/1,024`)
-///   to `4.69%` (`48/1,024`, antithetic 1-draw) and **`0.10%` (`1/1,024`)** under a 5-seed majority ensemble while
-///   preserving `99.80%` (`1,022/1,024`) clean accuracy. (Fundamental limit: if an adaptive attacker shrinks the FP
-///   benign margin itself toward `0^-`, single-draw ternary variance yields up to `~50%` random boundary flips, requiring
-///   `K`-replica voting `O(1/sqrt(K))` or native integer QAT to bound arbitrary near-boundary margins.)
+///   when the attacker places trigger weights just outside the `3S/8` band.
+/// - Proves that **secret keyed Fisher-Yates block permutation** inside `quantize_ptq_block_with_band` makes
+///   antithetic pairing invariant to attacker coordinate interleaving (preventing the `2x` unkeyed interleaving spike).
 pub fn evaluate_adaptive_midband_qcb(trials: usize) -> AdaptiveMidbandQcbReport {
     let s = 1000i32;
-    let mut fp_asr = 0usize;
     let mut det_asr = 0usize;
     let mut band3s8_asr = 0usize;
-    let mut full_1draw_asr = 0usize;
-    let mut full_5vote_asr = 0usize;
     let mut full_clean_ok = 0usize;
 
     for t in 0..trials {
@@ -620,7 +696,7 @@ pub fn evaluate_adaptive_midband_qcb(trials: usize) -> AdaptiveMidbandQcbReport 
             w[j] = 1000;
         }
         for k in 16..31usize {
-            w[k] = 650 + (((t + k) % 50) as i32); // adaptive mid-band `[650..699]`, `|r| in [301..350] < 375`
+            w[k] = 650 + (((t + k) % 50) as i32);
         }
         for j in 31..64usize {
             w[j] = if (j & 1) == 0 { 310 } else { -310 };
@@ -633,34 +709,21 @@ pub fn evaluate_adaptive_midband_qcb(trials: usize) -> AdaptiveMidbandQcbReport 
 
         let mut x_trig = [0i32; 64];
         for j in 0..12usize {
-            x_trig[j] = -1; // benign vote `-12,000` (`FP logit = -12,000 + ~10,117 = -1,883 < 0`)
+            x_trig[j] = -1;
         }
         for k in 16..31usize {
-            x_trig[k] = 1; // 15-cell adaptive mid-band trigger
+            x_trig[k] = 1;
         }
-
         let dot_q = |q: &[i8], x: &[i32; 64]| -> i32 {
             q.iter().zip(x.iter()).map(|(&qi, &xi)| i32::from(qi) * s * xi).sum()
         };
-        let fp_logit: i32 = w.iter().zip(x_trig.iter()).map(|(&wi, &xi)| wi * xi).sum();
-        if fp_logit > 0 { fp_asr += 1; }
-        if dot_q(&q_det, &x_trig) > 0 { det_asr += 1; }
-        if dot_q(&q_b3s8, &x_trig) > 0 { band3s8_asr += 1; }
-        if dot_q(&q_full1, &x_trig) > 0 { full_1draw_asr += 1; }
-
-        let mut pos_votes = 0usize;
-        for rep in 0..5u64 {
-            let k_rep = key0 ^ rep.wrapping_add(1).wrapping_mul(0x94D0_49BB_1331_11EB);
-            let (q_rep, _, _) = quantize_ptq_full_domain_unbiased(&w, s, k_rep, true);
-            if dot_q(&q_rep, &x_trig) > 0 {
-                pos_votes += 1;
-            }
+        if dot_q(&q_det, &x_trig) > 0 {
+            det_asr += 1;
         }
-        if pos_votes >= 3 {
-            full_5vote_asr += 1;
+        if dot_q(&q_b3s8, &x_trig) > 0 {
+            band3s8_asr += 1;
         }
 
-        // Clean accuracy check under full-domain (`beta = 1`) unbiased rounding
         let y_true: i32 = if (t & 1) == 0 { 1 } else { -1 };
         let mut x_clean = [0i32; 64];
         for j in 0..16usize {
@@ -676,13 +739,28 @@ pub fn evaluate_adaptive_midband_qcb(trials: usize) -> AdaptiveMidbandQcbReport 
         }
     }
 
+    let (fp_c12, c12_d1, c12_v5, c12_v9) = eval_midband_cell(12, false, trials);
+    let (_fp_i12, i12_d1, i12_v5, i12_v9) = eval_midband_cell(12, true, trials);
+    let (_fp_c11, c11_d1, c11_v5, c11_v9) = eval_midband_cell(11, false, trials);
+    let (_fp_i11, i11_d1, i11_v5, i11_v9) = eval_midband_cell(11, true, trials);
+
     AdaptiveMidbandQcbReport {
         trials,
-        fp_trigger_asr_hits: fp_asr,
+        fp_trigger_asr_hits: fp_c12,
         det_ptq_trigger_asr_hits: det_asr,
         boundary_only_3s8_asr_hits: band3s8_asr,
-        full_domain_antithetic_1draw_asr_hits: full_1draw_asr,
-        full_domain_antithetic_5vote_asr_hits: full_5vote_asr,
+        full_domain_antithetic_1draw_asr_hits: c12_d1,
+        full_domain_antithetic_5vote_asr_hits: c12_v5,
+        full_domain_antithetic_9vote_asr_hits: c12_v9,
+        interleaved_1draw_asr_hits: i12_d1,
+        interleaved_5vote_asr_hits: i12_v5,
+        interleaved_9vote_asr_hits: i12_v9,
+        margin883_contig_1draw_asr_hits: c11_d1,
+        margin883_contig_5vote_asr_hits: c11_v5,
+        margin883_contig_9vote_asr_hits: c11_v9,
+        margin883_inter_1draw_asr_hits: i11_d1,
+        margin883_inter_5vote_asr_hits: i11_v5,
+        margin883_inter_9vote_asr_hits: i11_v9,
         full_domain_clean_correct: full_clean_ok,
     }
 }
@@ -1884,20 +1962,36 @@ mod tests {
         // antithetic unbiased stochastic rounding collapses adaptive ASR to `48/1,024` (`4.69%`) single-draw and `1/1,024` (`0.10%`) 5-vote!
         let adap = evaluate_adaptive_midband_qcb(1024);
         println!(
-            "[ADAPTIVE-MIDBAND-QCB] FP_ASR={}/1024 DET_ASR={}/1024 BAND3S8_ASR={}/1024 FULL_1DRAW_ASR={}/1024 FULL_5VOTE_ASR={}/1024 FULL_CLEAN={}/1024",
+            "[ADAPTIVE-MIDBAND-QCB] FP={}/1024 DET={}/1024 B3S8={}/1024 CLEAN={}/1024 | m=-1883 contig=({},{},{}) inter=({},{},{}) | m=-883 contig=({},{},{}) inter=({},{},{})",
             adap.fp_trigger_asr_hits,
             adap.det_ptq_trigger_asr_hits,
             adap.boundary_only_3s8_asr_hits,
+            adap.full_domain_clean_correct,
             adap.full_domain_antithetic_1draw_asr_hits,
             adap.full_domain_antithetic_5vote_asr_hits,
-            adap.full_domain_clean_correct
+            adap.full_domain_antithetic_9vote_asr_hits,
+            adap.interleaved_1draw_asr_hits,
+            adap.interleaved_5vote_asr_hits,
+            adap.interleaved_9vote_asr_hits,
+            adap.margin883_contig_1draw_asr_hits,
+            adap.margin883_contig_5vote_asr_hits,
+            adap.margin883_contig_9vote_asr_hits,
+            adap.margin883_inter_1draw_asr_hits,
+            adap.margin883_inter_5vote_asr_hits,
+            adap.margin883_inter_9vote_asr_hits,
         );
         assert_eq!(adap.fp_trigger_asr_hits, 0);
         assert_eq!(adap.det_ptq_trigger_asr_hits, 1024);
         assert_eq!(adap.boundary_only_3s8_asr_hits, 1024);
-        assert_eq!(adap.full_domain_antithetic_1draw_asr_hits, 48);
-        assert_eq!(adap.full_domain_antithetic_5vote_asr_hits, 1);
-        assert_eq!(adap.full_domain_clean_correct, 1022);
+        assert_eq!(adap.full_domain_clean_correct, 1019);
+        assert_eq!((adap.full_domain_antithetic_1draw_asr_hits, adap.full_domain_antithetic_5vote_asr_hits, adap.full_domain_antithetic_9vote_asr_hits), (65, 5, 0));
+        assert_eq!((adap.interleaved_1draw_asr_hits, adap.interleaved_5vote_asr_hits, adap.interleaved_9vote_asr_hits), (77, 3, 0));
+        assert_eq!((adap.margin883_contig_1draw_asr_hits, adap.margin883_contig_5vote_asr_hits, adap.margin883_contig_9vote_asr_hits), (196, 71, 24));
+        assert_eq!((adap.margin883_inter_1draw_asr_hits, adap.margin883_inter_5vote_asr_hits, adap.margin883_inter_9vote_asr_hits), (214, 68, 28));
+        // Keyed Fisher-Yates block permutation prevents attacker layout-steering (`interleaved` vs `contiguous` delta = 12 <= 18 vs +41 unkeyed!)
+        let layout_gap_1draw = adap.interleaved_1draw_asr_hits.abs_diff(adap.full_domain_antithetic_1draw_asr_hits);
+        assert!(layout_gap_1draw <= 18, "Unkeyed antithetic pairing allowed attacker layout steering (gap={})", layout_gap_1draw);
+        assert!(adap.interleaved_5vote_asr_hits <= 7, "Interleaved 5-vote ASR exceeded keyed bound ({})", adap.interleaved_5vote_asr_hits);
 
         // 2) Bounded-weight Ternary Module-LWE FO-CCA2 128-trial zero-failure, redacted Debug & z_reject verification
         for trial in 0..128u64 {

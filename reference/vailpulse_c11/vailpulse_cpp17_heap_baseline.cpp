@@ -136,33 +136,33 @@ static double bench_unpooled_2d_oop() {
             std::vector<float> logits = l3->forward(h2);
             float max_l = *std::max_element(logits.begin(), logits.end());
             float sum_e = 0.0f;
-            std::vector<float> probs(D_OUT, 0.0f);
-            for (size_t c = 0; c < D_OUT; ++c) {
+            std::vector<float> probs(static_cast<size_t>(D_OUT), 0.0f);
+            for (size_t c = 0; c < static_cast<size_t>(D_OUT); ++c) {
                 probs[c] = std::exp(logits[c] - max_l);
                 sum_e += probs[c];
             }
-            std::vector<float> dh2(D_H2, 0.0f);
+            std::vector<float> dh2(static_cast<size_t>(D_H2), 0.0f);
             int gold = shard_y[s];
-            for (size_t c = 0; c < D_OUT; ++c) {
+            for (size_t c = 0; c < static_cast<size_t>(D_OUT); ++c) {
                 float dz = ((probs[c] / sum_e) - ((static_cast<int>(c) == gold) ? 1.0f : 0.0f)) * inv_b;
-                for (size_t i = 0; i < D_H2; ++i) {
+                for (size_t i = 0; i < static_cast<size_t>(D_H2); ++i) {
                     l3->grad_[c][i] += dz * h2[i];
                     dh2[i] += dz * static_cast<float>(l3->w_trit_[c][i]);
                 }
             }
-            std::vector<float> dh1(D_H1, 0.0f);
-            for (size_t i = 0; i < D_H2; ++i) {
+            std::vector<float> dh1(static_cast<size_t>(D_H1), 0.0f);
+            for (size_t i = 0; i < static_cast<size_t>(D_H2); ++i) {
                 if (h2[i] <= 0.0f) continue;
                 float dpre2 = dh2[i] * scale2;
-                for (size_t j = 0; j < D_H1; ++j) {
+                for (size_t j = 0; j < static_cast<size_t>(D_H1); ++j) {
                     l2->grad_[i][j] += dpre2 * h1[j];
                     dh1[j] += dpre2 * static_cast<float>(l2->w_trit_[i][j]);
                 }
             }
-            for (size_t i = 0; i < D_H1; ++i) {
+            for (size_t i = 0; i < static_cast<size_t>(D_H1); ++i) {
                 if (h1[i] <= 0.0f) continue;
                 float dpre1 = dh1[i] * scale1;
-                for (size_t j = 0; j < D_IN; ++j) {
+                for (size_t j = 0; j < static_cast<size_t>(D_IN); ++j) {
                     l1->grad_[i][j] += dpre1 * shard_x[s][j];
                 }
             }
