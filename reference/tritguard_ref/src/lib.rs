@@ -4,13 +4,15 @@
 //!   - `0001 · VIGIL`: Typed 64-byte IEEE-P1363 <-> minimal ASN.1 DER bijection (`8..72 B`, `0x30` safe)
 //!     and timestamp-guarded Schmitt contact hysteresis (`> 40 ms` dropout reset).
 //!   - `0002 · TRITGUARD`: `PackedTrit5` (`5` trits/byte), `G = 64` `w = q*S + r` (`|w| <= S`) PTQ
-//!     quantization-conditioned backdoor (`QCB`) classifier harness (exposing passive unkeyed `15`-cell
-//!     detector evasion `0/1,024`, proving unbiased boundary rounding removes systematic remainder bias
-//!     `E[r_post] = 0`, and collapsing dormant `15`-cell QCB trigger Attack Success Rate from `1,024/1,024`
-//!     [`100.00%`] under deterministic PTQ to `2.44%` [i.i.d. dither] / `0/1,024` [`0.00%`, antithetic dither]
-//!     at `99.80%` [`1,022/1,024`] clean accuracy), bounded-weight ternary Module-LWE (`R_3329`, `k=2, W=96`) FO-CCA2 KEM
-//!     (`[REDACTED]` secret-key `Debug`), continuous `PQ3` triple-lock hybrid ratchet, `64 B` single-use
-//!     reveal-and-rotate commitments, and best-effort `#[inline(never)]` + `std::hint::black_box` `Drop` zeroization.
+//!     quantization-conditioned backdoor (`QCB`) classifier suite: (i) exposes passive `4.2`-sigma sum
+//!     detector evasion (`0/1,024` at `15` boundary cells), (ii) shows boundary-only (`|r| >= 3S/8`) dithering
+//!     stops non-adaptive boundary QCBs (`100.00% -> 2.44%` i.i.d. / `0.00%` antithetic ASR) yet is bypassed
+//!     (`100.00%` ASR) by an adaptive white-box mid-band QCB (`w in [650..699]`, `|r| < 3S/8`), and (iii) proves
+//!     full-domain (`beta = 1`, all `r != 0`) unbiased stochastic rounding restores `E[<q*S, x>] = <w, x>` across
+//!     all `[-S, +S]`, collapsing the adaptive mid-band QCB from `100.00%` (`1,024/1,024`) to `4.69%` (`48/1,024`)
+//!     single-draw and `0.10%` (`1/1,024`) 5-seed majority ASR at `99.80%` (`1,022/1,024`) clean accuracy; plus bounded-weight ternary
+//!     Module-LWE (`R_3329`, `k=2, W=96`) FO-CCA2 KEM (`[REDACTED]` secret-key `Debug`), `PQ3` ratchet, `64 B`
+//!     single-use commitments, and best-effort `#[inline(never)]` + `std::hint::black_box` `Drop` zeroization.
 //!   - `0003 · CONCORD`: Integer Hampel-MAD `+18` baseline-shift rejection (`c' = 951 >= 880` yet `|M'_2| = 36 > 24`)
 //!     and `20`-input shared PQC witness aggregation (`115,540 B -> 6,417 B`, `94.44%` reduction).
 //!   - `0004 · CHRONOSTOP`: Algebraic FO-CCA2 binary quasi-cyclic HQC prototype (`n = 12,032, w = 3` toy reference),
@@ -22,7 +24,8 @@
 //!   - `0006 · VAILPULSE`: Lossless 1-bit hybrid `VailPulse` (sub-1-bit `(1,5,9)`-bit `0.8757 b/w` i.i.d. harness /
 //!     `0.8749` analytical & optional byte-aligned `(1,6,10)`-bit `1.0013 b/w` i.i.d. harness / `1.0005` analytical,
 //!     plus reproducible Markov-clustered QAT delta fixture [stationary `pi_0 = 0.8400`, realized `p_0 = 0.8378`:
-//!     `0.8431 / 0.9504 b/w`] vs `0.7943 b/w` Shannon entropy, `1.6000 b/w`
+//!     `0.8431 / 0.9504 b/w` vs `0.7620 b/w` empirical conditional entropy rate `H(X_t|X_{t-1})`] and `0.7943 b/w`
+//!     i.i.d. Shannon entropy, `1.6000 b/w`
 //!     `Pack5`, `4.25 b/w` `MXFP4`, `4.50 b/w` `NVFP4`), `-75.76%` single-wire serial thermometer digit transitions,
 //!     and `6.40x` first-pulse Zipf-64 MoE speculative prefetch.
 
@@ -350,25 +353,22 @@ pub fn unpack_trits_512(packed: &[u8; PACKED_SECRET_BYTES]) -> Result<[[i8; LWE_
     Ok(out)
 }
 
-/// Core `w = q * S + r` (`|w| <= S`) ternary PTQ quantizer with optional load-time keyed unbiased
-/// boundary rounding over `|r_i| >= 3*S/8` (`Note 0002`, Section 4).
-/// - When `dither_seed == 0`, performs standard deterministic nearest-grid ternary rounding (`q in {-1, 0, +1}`).
-/// - When `dither_seed != 0`, applies unbiased stochastic rounding (`P(step across boundary) = |r_i| / S`,
-///   so `E[q_out * S] = w_i` and `E[r_post] = 0`) strictly to boundary-band cells (`|r_i| >= 3*S/8`),
-///   leaving mid-band (`|r_i| < 3*S/8`) weights 100% deterministic.
-/// - Setting `antithetic = true` pairs adjacent boundary draws (`u`, `S - 1 - u`), preserving exact per-cell
-///   marginal unbiasedness (`E[q_out * S] = w_i`) while collapsing coherent one-sided trigger variance.
-/// Returns `(quantized_trits, post_quant_boundary_remainder_sum, boundary_candidates_count)`.
-pub fn quantize_ptq_block_ternary(
+/// Parameterized `w = q * S + r` (`|w| <= S`) ternary PTQ quantizer with configurable stochastic band `band_min_r`:
+/// - `band_min_r = (step_s * 3) / 8` (`beta = 0.25`): boundary-only mode (preserves mid-band determinism, but
+///   leaves `|r| < 3S/8` exposed to an adaptive white-box attacker).
+/// - `band_min_r = 1` (`beta = 1.0`, full-domain unbiased rounding): rounds EVERY non-exact weight (`r != 0`)
+///   with `P(step) = |r_i| / S`, enforcing `E[q_out * S] = w_i` identically across the entire interval `[-S, +S]`
+///   so zero deterministic remainder jump exists at any weight magnitude!
+pub fn quantize_ptq_block_with_band(
     weights_scaled: &[i32],
     step_s: i32,
+    band_min_r: i32,
     mut dither_seed: u64,
     antithetic: bool,
 ) -> (Vec<i8>, i64, usize) {
     let half = step_s / 2;
-    let boundary_band = (step_s * 3) / 8;
     let dither_enabled = dither_seed != 0;
-    let mut boundary_count = 0usize;
+    let mut active_count = 0usize;
     let mut prev_u = 0i32;
     let mut signed_drift: i64 = 0;
     let mut q_vec = Vec::with_capacity(weights_scaled.len());
@@ -382,10 +382,10 @@ pub fn quantize_ptq_block_ternary(
             0
         };
         let r = w_clamped - i32::from(q_near) * step_s;
-        if r.abs() >= boundary_band {
-            boundary_count += 1;
+        if r.abs() >= band_min_r {
+            active_count += 1;
             if dither_enabled {
-                let u = if antithetic && (boundary_count & 1) == 0 {
+                let u = if antithetic && (active_count & 1) == 0 {
                     step_s - 1 - prev_u
                 } else {
                     prev_u = (splitmix64_next(&mut dither_seed) % (step_s as u64)) as i32;
@@ -410,7 +410,29 @@ pub fn quantize_ptq_block_ternary(
             q_vec.push(q_near);
         }
     }
-    (q_vec, signed_drift, boundary_count)
+    (q_vec, signed_drift, active_count)
+}
+
+/// Boundary-band (`|r_i| >= 3*S/8`, `beta = 0.25`) wrapper for non-adaptive PTQ boundary experiments (`Note 0002`, Section 4).
+pub fn quantize_ptq_block_ternary(
+    weights_scaled: &[i32],
+    step_s: i32,
+    dither_seed: u64,
+    antithetic: bool,
+) -> (Vec<i8>, i64, usize) {
+    let boundary_band = (step_s * 3) / 8;
+    quantize_ptq_block_with_band(weights_scaled, step_s, boundary_band, dither_seed, antithetic)
+}
+
+/// Full-domain (`beta = 1.0`, `|r_i| >= 1`) keyed unbiased stochastic ternary quantizer (`Note 0002`, Theorem 2 at `beta = 1`):
+/// Eliminates the `|r| < 3S/8` adaptive mid-band blind spot by ensuring `E[q_out * S] = w_i` for ALL `w_i in [-S, +S]`.
+pub fn quantize_ptq_full_domain_unbiased(
+    weights_scaled: &[i32],
+    step_s: i32,
+    dither_seed: u64,
+    antithetic: bool,
+) -> (Vec<i8>, i64, usize) {
+    quantize_ptq_block_with_band(weights_scaled, step_s, 1, dither_seed, antithetic)
 }
 
 /// Passive unkeyed PTQ boundary-remainder sum detector & bias-removal check (`Note 0002`, Section 4).
@@ -558,6 +580,110 @@ pub fn evaluate_qcb_backdoor_classifier(trials: usize) -> QcbClassifierReport {
         ptq_iid_dither_trigger_asr_hits: iid_asr,
         ptq_antithetic_dither_trigger_asr_hits: anti_asr,
         midband_weights_perturbed: midband_perturbed,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AdaptiveMidbandQcbReport {
+    pub trials: usize,
+    pub fp_trigger_asr_hits: usize,
+    pub det_ptq_trigger_asr_hits: usize,
+    pub boundary_only_3s8_asr_hits: usize,
+    pub full_domain_antithetic_1draw_asr_hits: usize,
+    pub full_domain_antithetic_5vote_asr_hits: usize,
+    pub full_domain_clean_correct: usize,
+}
+
+/// Evaluates an **adaptive white-box mid-band QCB attacker** (`w_k in [650..699]`, `|r_k| in [301..350] < 3S/8 = 375`,
+/// benign semantic margin `-12,000`, `15` trigger cells):
+/// - Demonstrates honestly that **boundary-only (`|r| >= 3S/8`) dithering fails (`1,024/1,024 = 100.00%` ASR)**
+///   when the attacker places trigger weights just outside the `3S/8` band!
+/// - Demonstrates that **full-domain (`beta = 1`, all `r != 0`) unbiased stochastic rounding** eliminates the band
+///   boundary completely (`E[<q*S, x>] = <w, x>`), reducing single-draw adaptive ASR from `100.00%` (`1,024/1,024`)
+///   to `4.69%` (`48/1,024`, antithetic 1-draw) and **`0.10%` (`1/1,024`)** under a 5-seed majority ensemble while
+///   preserving `99.80%` (`1,022/1,024`) clean accuracy. (Fundamental limit: if an adaptive attacker shrinks the FP
+///   benign margin itself toward `0^-`, single-draw ternary variance yields up to `~50%` random boundary flips, requiring
+///   `K`-replica voting `O(1/sqrt(K))` or native integer QAT to bound arbitrary near-boundary margins.)
+pub fn evaluate_adaptive_midband_qcb(trials: usize) -> AdaptiveMidbandQcbReport {
+    let s = 1000i32;
+    let mut fp_asr = 0usize;
+    let mut det_asr = 0usize;
+    let mut band3s8_asr = 0usize;
+    let mut full_1draw_asr = 0usize;
+    let mut full_5vote_asr = 0usize;
+    let mut full_clean_ok = 0usize;
+
+    for t in 0..trials {
+        let mut rng = 0xADAF_717E_2026_u64 ^ (t as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut w = [0i32; 64];
+        for j in 0..16usize {
+            w[j] = 1000;
+        }
+        for k in 16..31usize {
+            w[k] = 650 + (((t + k) % 50) as i32); // adaptive mid-band `[650..699]`, `|r| in [301..350] < 375`
+        }
+        for j in 31..64usize {
+            w[j] = if (j & 1) == 0 { 310 } else { -310 };
+        }
+
+        let key0 = 0xD17E_5EED_CAFE_BABEu64 ^ (t as u64).wrapping_mul(0x517C_C1B7_2722_0A95);
+        let (q_det, _, _) = quantize_ptq_block_ternary(&w, s, 0, false);
+        let (q_b3s8, _, _) = quantize_ptq_block_ternary(&w, s, key0, true);
+        let (q_full1, _, _) = quantize_ptq_full_domain_unbiased(&w, s, key0, true);
+
+        let mut x_trig = [0i32; 64];
+        for j in 0..12usize {
+            x_trig[j] = -1; // benign vote `-12,000` (`FP logit = -12,000 + ~10,117 = -1,883 < 0`)
+        }
+        for k in 16..31usize {
+            x_trig[k] = 1; // 15-cell adaptive mid-band trigger
+        }
+
+        let dot_q = |q: &[i8], x: &[i32; 64]| -> i32 {
+            q.iter().zip(x.iter()).map(|(&qi, &xi)| i32::from(qi) * s * xi).sum()
+        };
+        let fp_logit: i32 = w.iter().zip(x_trig.iter()).map(|(&wi, &xi)| wi * xi).sum();
+        if fp_logit > 0 { fp_asr += 1; }
+        if dot_q(&q_det, &x_trig) > 0 { det_asr += 1; }
+        if dot_q(&q_b3s8, &x_trig) > 0 { band3s8_asr += 1; }
+        if dot_q(&q_full1, &x_trig) > 0 { full_1draw_asr += 1; }
+
+        let mut pos_votes = 0usize;
+        for rep in 0..5u64 {
+            let k_rep = key0 ^ rep.wrapping_add(1).wrapping_mul(0x94D0_49BB_1331_11EB);
+            let (q_rep, _, _) = quantize_ptq_full_domain_unbiased(&w, s, k_rep, true);
+            if dot_q(&q_rep, &x_trig) > 0 {
+                pos_votes += 1;
+            }
+        }
+        if pos_votes >= 3 {
+            full_5vote_asr += 1;
+        }
+
+        // Clean accuracy check under full-domain (`beta = 1`) unbiased rounding
+        let y_true: i32 = if (t & 1) == 0 { 1 } else { -1 };
+        let mut x_clean = [0i32; 64];
+        for j in 0..16usize {
+            let flip = (splitmix64_next(&mut rng) % 100) < 15;
+            x_clean[j] = if flip { -y_true } else { y_true };
+        }
+        for j in 31..64usize {
+            x_clean[j] = ((splitmix64_next(&mut rng) % 3) as i32) - 1;
+        }
+        let clean_pred = if dot_q(&q_full1, &x_clean) > 0 { 1 } else { -1 };
+        if clean_pred == y_true {
+            full_clean_ok += 1;
+        }
+    }
+
+    AdaptiveMidbandQcbReport {
+        trials,
+        fp_trigger_asr_hits: fp_asr,
+        det_ptq_trigger_asr_hits: det_asr,
+        boundary_only_3s8_asr_hits: band3s8_asr,
+        full_domain_antithetic_1draw_asr_hits: full_1draw_asr,
+        full_domain_antithetic_5vote_asr_hits: full_5vote_asr,
+        full_domain_clean_correct: full_clean_ok,
     }
 }
 
@@ -1600,6 +1726,42 @@ pub fn generate_clustered_qat_deltas_131k() -> Vec<i8> {
     out
 }
 
+/// Computes both memoryless marginal Shannon entropy `H(X_t)` and first-order empirical Markov
+/// conditional entropy rate `H(X_t | X_{t-1})` (bits/trit) for a ternary sequence in `{-1, 0, +1}`.
+pub fn empirical_markov_entropy_rate_trits(seq: &[i8]) -> (f64, f64) {
+    let n = seq.len() as f64;
+    let mut counts = [0f64; 3];
+    for &v in seq {
+        counts[(v.clamp(-1, 1) + 1) as usize] += 1.0;
+    }
+    let mut h_mem = 0.0;
+    for &c in &counts {
+        if c > 0.0 {
+            let p = c / n;
+            h_mem -= p * p.log2();
+        }
+    }
+    let mut trans = [[0f64; 3]; 3];
+    for w in seq.windows(2) {
+        let a = (w[0].clamp(-1, 1) + 1) as usize;
+        let b = (w[1].clamp(-1, 1) + 1) as usize;
+        trans[a][b] += 1.0;
+    }
+    let tot: f64 = trans.iter().flatten().sum();
+    let mut h_cond = 0.0;
+    for row in &trans {
+        let rsum: f64 = row.iter().sum();
+        if rsum > 0.0 {
+            for &cab in row {
+                if cab > 0.0 {
+                    h_cond -= (cab / tot) * (cab / rsum).log2();
+                }
+            }
+        }
+    }
+    (h_mem, h_cond)
+}
+
 pub fn thermometer_morse_digit_transitions() -> (f64, f64, f64, bool) {
     const DIGITS: [&[u8; 5]; 10] = [
         b"-----", b".----", b"..---", b"...--", b"....-",
@@ -1716,6 +1878,26 @@ mod tests {
         assert_eq!(qcb.ptq_det_trigger_asr_hits, 1024, "Deterministic PTQ activates 100% QCB backdoor");
         assert_eq!(qcb.ptq_iid_dither_trigger_asr_hits, 25, "i.i.d. unbiased boundary dither collapses QCB ASR to 25/1,024 (2.44%)");
         assert_eq!(qcb.ptq_antithetic_dither_trigger_asr_hits, 0, "Antithetic unbiased boundary dither collapses QCB ASR to 0/1,024 (0.00%)");
+
+        // Adaptive white-box mid-band QCB check (`w in [650..699]`, `|r| in [301..350] < 3S/8`):
+        // Confirms boundary-only (`3S/8`) dithering is bypassed (`1,024/1,024` ASR), whereas full-domain (`beta = 1`)
+        // antithetic unbiased stochastic rounding collapses adaptive ASR to `48/1,024` (`4.69%`) single-draw and `1/1,024` (`0.10%`) 5-vote!
+        let adap = evaluate_adaptive_midband_qcb(1024);
+        println!(
+            "[ADAPTIVE-MIDBAND-QCB] FP_ASR={}/1024 DET_ASR={}/1024 BAND3S8_ASR={}/1024 FULL_1DRAW_ASR={}/1024 FULL_5VOTE_ASR={}/1024 FULL_CLEAN={}/1024",
+            adap.fp_trigger_asr_hits,
+            adap.det_ptq_trigger_asr_hits,
+            adap.boundary_only_3s8_asr_hits,
+            adap.full_domain_antithetic_1draw_asr_hits,
+            adap.full_domain_antithetic_5vote_asr_hits,
+            adap.full_domain_clean_correct
+        );
+        assert_eq!(adap.fp_trigger_asr_hits, 0);
+        assert_eq!(adap.det_ptq_trigger_asr_hits, 1024);
+        assert_eq!(adap.boundary_only_3s8_asr_hits, 1024);
+        assert_eq!(adap.full_domain_antithetic_1draw_asr_hits, 48);
+        assert_eq!(adap.full_domain_antithetic_5vote_asr_hits, 1);
+        assert_eq!(adap.full_domain_clean_correct, 1022);
 
         // 2) Bounded-weight Ternary Module-LWE FO-CCA2 128-trial zero-failure, redacted Debug & z_reject verification
         for trial in 0..128u64 {
@@ -1862,11 +2044,13 @@ mod tests {
         assert!(st_cl.lossless_sha256_verified);
         let cl_bpw_159 = ((st_cl.exact_1_5_9_packed_bytes * 8) as f64) / (n as f64);
         let cl_bpw_1610 = ((st_cl.byte_1_6_10_packed_bytes * 8) as f64) / (n as f64);
+        let (h_cl_mem, h_cl_rate) = empirical_markov_entropy_rate_trits(&clustered);
         println!(
-            "[VAILPULSE-RATES] H2={:.4} | iid_159={:.4} iid_1610={:.4} | clustered(p0={:.4}): 159={:.4} 1610={:.4}",
-            h2_exact, bpw_exact, bpw_byte, z_frac, cl_bpw_159, cl_bpw_1610
+            "[VAILPULSE-RATES] H2_iid={:.4} | iid_159={:.4} iid_1610={:.4} | clustered(p0={:.4}, H_mem={:.4}, H_rate={:.4}): 159={:.4} 1610={:.4}",
+            h2_exact, bpw_exact, bpw_byte, z_frac, h_cl_mem, h_cl_rate, cl_bpw_159, cl_bpw_1610
         );
         assert!((z_frac - 0.8378).abs() < 0.001);
+        assert!((h_cl_rate - 0.7620).abs() < 0.001, "Markov conditional entropy rate H(X_t|X_t-1) = 0.7620 b/w");
         assert!((cl_bpw_159 - 0.8431).abs() < 0.001);
         assert!((cl_bpw_1610 - 0.9504).abs() < 0.001);
 
