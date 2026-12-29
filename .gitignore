@@ -1,0 +1,9 @@
+__pycache__/
+*.olean
+.DS_Store
+target/
+Cargo.lock
+*.exe
+*.out
+vailpulse_arena
+vailpulse_cpp17_heap
